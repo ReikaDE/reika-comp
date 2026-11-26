@@ -8,7 +8,8 @@ jobs:
   rust:
     uses: ReikaDE/reika-epoch/.github/workflows/rust.yml@main
     with:
-      # XWayland tests start a real Xwayland.
-      system-packages: xorg-xwayland
+      # XWayland tests start a real Xwayland; X11 windows have titles, which
+      # need a font.
+      system-packages: xorg-xwayland ttf-dejavu
   reuse:
     uses: ReikaDE/reika-epoch/.github/workflows/reuse.yml@main

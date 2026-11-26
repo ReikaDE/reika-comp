@@ -46,7 +46,26 @@ pub fn line(text: &str, family: &str, px: f32, line_h: f32, max_w: f32, color: [
     if text.is_empty() || max_w < 1.0 {
         return None;
     }
-    FONTS.with_borrow_mut(|fonts| {
+    FONTS.with_borrow_mut(|fonts| render(fonts, text, family, px, line_h, max_w, color))
+}
+
+fn render(
+    fonts: &mut Fonts,
+    text: &str,
+    family: &str,
+    px: f32,
+    line_h: f32,
+    max_w: f32,
+    color: [f32; 4],
+) -> Option<Bitmap> {
+    {
+        // cosmic-text panics when shaping without any font; a system without
+        // fonts gets frames without titles instead.
+        if fonts.system.db().is_empty() {
+            static WARNED: std::sync::Once = std::sync::Once::new();
+            WARNED.call_once(|| tracing::warn!("no fonts found; window titles are not drawn"));
+            return None;
+        }
         let mut shown = text.to_string();
         if width(fonts, &shown, family, px) > max_w {
             let mut chars: Vec<char> = text.chars().collect();
@@ -96,5 +115,20 @@ pub fn line(text: &str, family: &str, px: f32, line_h: f32, max_w: f32, color: [
             height: h,
             rgba,
         })
-    })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// CI had no fonts, and shaping a title panicked inside cosmic-text.
+    #[test]
+    fn no_fonts_means_no_title_instead_of_a_panic() {
+        let mut fonts = Fonts {
+            system: FontSystem::new_with_locale_and_db("ja".into(), cosmic_text::fontdb::Database::new()),
+            cache: SwashCache::new(),
+        };
+        assert!(render(&mut fonts, "title", "sans-serif", 14.0, 20.0, 200.0, [1.0; 4]).is_none());
+    }
 }
