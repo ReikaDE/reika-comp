@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 ReikaDE contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::{process::Command, time::Duration};
+use std::time::Duration;
 
 use reika_comp::{
     Options, Reika,
@@ -140,10 +140,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Programs start once Xwayland is ready, or after a bounded wait without
     // it (previous attempt: no clients at all when Xwayland failed).
     let commands = args.commands.clone();
-    let start_programs = move |state: &mut Reika, display: Option<u32>| {
-        let cursors = state.cursors.borrow();
+    let start_programs = move |state: &mut Reika, _display: Option<u32>| {
         for command in &commands {
-            spawn(command, &socket, display, &cursors.theme, cursors.size);
+            state.spawn(command);
         }
     };
     if args.xwayland {
@@ -155,37 +154,4 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     event_loop.run(Some(Duration::from_secs(1)), &mut state, Reika::after_round)?;
     tracing::info!("reika-comp exiting");
     Ok(())
-}
-
-/// Starts a program in the session, connected to this compositor.
-/// Programs get the cursor theme and size: on a console login nothing else
-/// sets them (previous attempt: wrong cursor theme in started programs).
-fn spawn(
-    command: &str,
-    socket: &std::ffi::OsStr,
-    display: Option<u32>,
-    cursor_theme: &str,
-    cursor_size: u32,
-) {
-    let mut child = Command::new("/bin/sh");
-    match display {
-        Some(n) => child.env("DISPLAY", format!(":{n}")),
-        None => child.env_remove("DISPLAY"),
-    };
-    let child = child
-        .arg("-c")
-        .arg(command)
-        .env("WAYLAND_DISPLAY", socket)
-        .env("XCURSOR_THEME", cursor_theme)
-        .env("XCURSOR_SIZE", cursor_size.to_string())
-        .env_remove("WAYLAND_SOCKET")
-        .env("XDG_SESSION_TYPE", "wayland")
-        .spawn();
-    match child {
-        Ok(mut child) => {
-            tracing::info!(command, pid = child.id(), "started");
-            std::thread::spawn(move || child.wait());
-        }
-        Err(e) => tracing::warn!(command, "could not start: {e}"),
-    }
 }

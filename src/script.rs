@@ -20,6 +20,7 @@
 //! corner N                 move to the bottom-right resize handle of window N
 //! windows                  log every window's frame and state
 //! screenshot PATH          save the next frame as PNG
+//! exec COMMAND...          start a program in the session
 //! quit
 //! ```
 //!
@@ -55,6 +56,7 @@ pub enum Command {
     Corner(usize),
     Windows,
     Screenshot(PathBuf),
+    Exec(String),
     Quit,
 }
 
@@ -132,6 +134,7 @@ pub fn parse(text: &str) -> Result<Vec<Command>, String> {
             "windows" => Command::Windows,
             "screenshot" => Command::Screenshot(words.get(1).ok_or_else(bad)?.into()),
             "quit" => Command::Quit,
+            "exec" => Command::Exec(line.strip_prefix("exec").unwrap_or("").trim().to_string()),
             _ => return Err(bad()),
         };
         commands.push(command);
@@ -309,6 +312,7 @@ impl Reika {
                     tracing::info!(title = window.title(), "script: minimized window");
                 }
             }
+            Command::Exec(ref command) => self.spawn(command),
             Command::Screenshot(ref path) => {
                 self.screenshot = Some(path.clone());
                 self.needs_redraw = true;

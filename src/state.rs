@@ -277,6 +277,37 @@ impl Reika {
         }
     }
 
+    /// Starts a program in the session, connected to this compositor and,
+    /// once it is ready, to Xwayland. Programs get the cursor theme and size:
+    /// on a console login nothing else sets them (previous attempt: wrong
+    /// cursor theme in started programs).
+    pub fn spawn(&self, command: &str) {
+        let mut child = std::process::Command::new("/bin/sh");
+        match self.xdisplay {
+            Some(n) => child.env("DISPLAY", format!(":{n}")),
+            None => child.env_remove("DISPLAY"),
+        };
+        if let Some(socket) = &self.socket_name {
+            child.env("WAYLAND_DISPLAY", socket);
+        }
+        let cursors = self.cursors.borrow();
+        let child = child
+            .arg("-c")
+            .arg(command)
+            .env("XCURSOR_THEME", &cursors.theme)
+            .env("XCURSOR_SIZE", cursors.size.to_string())
+            .env_remove("WAYLAND_SOCKET")
+            .env("XDG_SESSION_TYPE", "wayland")
+            .spawn();
+        match child {
+            Ok(mut child) => {
+                tracing::info!(command, pid = child.id(), "started");
+                std::thread::spawn(move || child.wait());
+            }
+            Err(e) => tracing::warn!(command, "could not start: {e}"),
+        }
+    }
+
     pub fn outputs(&self) -> Vec<Output> {
         self.space.outputs().cloned().collect()
     }
