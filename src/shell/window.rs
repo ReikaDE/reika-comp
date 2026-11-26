@@ -25,10 +25,12 @@ use smithay::{
     render_elements,
     utils::{IsAlive, Logical, Physical, Point, Rectangle, Scale, Size},
     wayland::shell::xdg::ToplevelSurface,
+    xwayland::X11Surface,
 };
 
 use crate::{
     decoration::{FrameCache, FrameElement, FrameInput, FrameStyle, controls, frame_element},
+    focus::KeyboardFocus,
     theme::Theme,
 };
 
@@ -91,6 +93,8 @@ pub struct WindowData {
     /// Frame location when minimized, so restore puts it back there.
     pub minimized_at: Option<Point<i32, Logical>>,
     pub resize: Option<Resize>,
+    /// Client size asked of an X11 window, applied by `Reika::place`.
+    pub x11_size: Option<Size<i32, Logical>>,
     /// Asked for activation without a valid token (shown by the taskbar, Phase 2).
     pub urgent: bool,
     /// Frame part under the pointer, for hover colors.
@@ -120,18 +124,137 @@ impl ReikaWindow {
             .borrow_mut()
     }
 
-    pub fn toplevel(&self) -> &ToplevelSurface {
-        self.0.toplevel().expect("Wayland window")
+    pub fn new_x11(surface: X11Surface, theme: &Theme) -> ReikaWindow {
+        let window = ReikaWindow(Window::new_x11_window(surface));
+        window.0.user_data().insert_if_missing(|| {
+            RefCell::new(WindowData {
+                style: Some(FrameStyle::from_theme(theme)),
+                ..Default::default()
+            })
+        });
+        window
     }
 
-    pub fn wl_surface(&self) -> &WlSurface {
-        self.toplevel().wl_surface()
+    /// The xdg toplevel of a Wayland window.
+    pub fn xdg(&self) -> Option<&ToplevelSurface> {
+        self.0.toplevel()
     }
 
-    /// Whether the configure the client last acknowledged (and committed) has a state.
+    /// The X11 window of an XWayland window.
+    pub fn x11(&self) -> Option<&X11Surface> {
+        self.0.x11_surface()
+    }
+
+    /// The window's surface; an X11 window has none until Xwayland pairs it.
+    pub fn wl_surface(&self) -> Option<WlSurface> {
+        match self.xdg() {
+            Some(t) => Some(t.wl_surface().clone()),
+            None => self.x11().and_then(|x| x.wl_surface()),
+        }
+    }
+
+    pub fn has_surface(&self, surface: &WlSurface) -> bool {
+        match self.xdg() {
+            Some(t) => t.wl_surface() == surface,
+            None => self
+                .x11()
+                .is_some_and(|x| x.wl_surface().as_ref() == Some(surface)),
+        }
+    }
+
+    /// The keyboard focus target for this window.
+    pub fn focus_target(&self) -> Option<KeyboardFocus> {
+        match self.x11() {
+            Some(x) => Some(KeyboardFocus::X11(x.clone())),
+            None => self.wl_surface().map(KeyboardFocus::Surface),
+        }
+    }
+
+    /// Whether the state the client last acknowledged (xdg) or the window
+    /// has (X11) includes `state`.
     pub fn has_state(&self, state: xdg_toplevel::State) -> bool {
-        self.toplevel()
-            .with_committed_state(|s| s.is_some_and(|s| s.states.contains(state)))
+        use xdg_toplevel::State as S;
+        match (self.xdg(), self.x11()) {
+            (Some(t), _) => t.with_committed_state(|s| s.is_some_and(|s| s.states.contains(state))),
+            (None, Some(x)) => match state {
+                S::Fullscreen => x.is_fullscreen(),
+                S::Maximized => x.is_maximized(),
+                S::Activated => x.is_activated(),
+                _ => false,
+            },
+            (None, None) => false,
+        }
+    }
+
+    /// Like `has_state`, for the state the compositor asked for last.
+    pub fn pending_has(&self, state: xdg_toplevel::State) -> bool {
+        match self.xdg() {
+            Some(t) => t.with_pending_state(|s| s.states.contains(state)),
+            None => self.has_state(state),
+        }
+    }
+
+    /// Asks for a state. X11 windows get it at once; xdg ones with the next configure.
+    pub fn set_pending_state(&self, state: xdg_toplevel::State, on: bool) {
+        use xdg_toplevel::State as S;
+        if let Some(t) = self.xdg() {
+            t.with_pending_state(|s| {
+                if on {
+                    s.states.set(state);
+                } else {
+                    s.states.unset(state);
+                }
+            });
+        } else if let Some(x) = self.x11() {
+            let _ = match state {
+                S::Fullscreen => x.set_fullscreen(on),
+                S::Maximized => x.set_maximized(on),
+                _ => Ok(()),
+            };
+        }
+    }
+
+    /// Asks for a client size (`None`: the client picks). X11 windows get it
+    /// when `Reika::place` configures them.
+    pub fn set_pending_size(&self, size: Option<Size<i32, Logical>>) {
+        match self.xdg() {
+            Some(t) => t.with_pending_state(|s| s.size = size),
+            None => self.data().x11_size = size,
+        }
+    }
+
+    /// Sends what was asked for (xdg); X11 windows are configured by `Reika::place`.
+    pub fn send_configure(&self) {
+        if let Some(t) = self.xdg() {
+            t.send_pending_configure();
+        }
+    }
+
+    pub fn send_close(&self) {
+        match (self.xdg(), self.x11()) {
+            (Some(t), _) => t.send_close(),
+            (None, Some(x)) => {
+                let _ = x.close();
+            }
+            _ => {}
+        }
+    }
+
+    /// Minimum and maximum client size (0 for no limit).
+    pub fn size_limits(&self) -> (Size<i32, Logical>, Size<i32, Logical>) {
+        if let Some(x) = self.x11() {
+            return (x.min_size().unwrap_or_default(), x.max_size().unwrap_or_default());
+        }
+        let Some(surface) = self.wl_surface() else {
+            return Default::default();
+        };
+        smithay::wayland::compositor::with_states(&surface, |states| {
+            let mut guard = states
+                .cached_state
+                .get::<smithay::wayland::shell::xdg::SurfaceCachedState>();
+            let data = guard.current();
+            (data.min_size, data.max_size)
+        })
     }
 
     pub fn is_fullscreen(&self) -> bool {
@@ -146,19 +269,21 @@ impl ReikaWindow {
         self.has_state(xdg_toplevel::State::Activated)
     }
 
-    /// Server-side frame, by the S7 rules: the toplevel has a decoration
+    /// Server-side frame. xdg, by the S7 rules: the toplevel has a decoration
     /// object and its last acknowledged configure says server-side (or it
-    /// asked for server-side through the KDE protocol). Never while
-    /// fullscreen.
+    /// asked for server-side through the KDE protocol). X11: by Motif hints,
+    /// unless the window is override-redirect. Never while fullscreen.
     pub fn has_frame(&self) -> bool {
         if self.is_fullscreen() {
             return false;
         }
-        let xdg = self
-            .toplevel()
-            .with_committed_state(|s| s.and_then(|s| s.decoration_mode));
+        if let Some(x) = self.x11() {
+            return !x.is_override_redirect() && !x.is_decorated();
+        }
+        let Some(t) = self.xdg() else { return false };
+        let xdg = t.with_committed_state(|s| s.and_then(|s| s.decoration_mode));
         xdg == Some(zxdg_toplevel_decoration_v1::Mode::ServerSide)
-            || crate::wayland::kde_server_side(self.wl_surface()) == Some(true)
+            || crate::wayland::kde_server_side(t.wl_surface()) == Some(true)
     }
 
     pub fn titlebar_height(&self) -> i32 {
@@ -171,7 +296,13 @@ impl ReikaWindow {
     }
 
     pub fn title(&self) -> String {
-        smithay::wayland::compositor::with_states(self.wl_surface(), |states| {
+        if let Some(x) = self.x11() {
+            return x.title();
+        }
+        let Some(surface) = self.wl_surface() else {
+            return String::new();
+        };
+        smithay::wayland::compositor::with_states(&surface, |states| {
             states
                 .data_map
                 .get::<smithay::wayland::shell::xdg::XdgToplevelSurfaceData>()
@@ -192,6 +323,23 @@ impl ReikaWindow {
     /// Frame size added to a client size.
     pub fn frame_extra(&self) -> Size<i32, Logical> {
         frame_extra(self.has_frame(), self.titlebar_height())
+    }
+
+    /// The app ID (xdg) or `WM_CLASS` class (X11).
+    pub fn app_id(&self) -> String {
+        if let Some(x) = self.x11() {
+            return x.class();
+        }
+        let Some(surface) = self.wl_surface() else {
+            return String::new();
+        };
+        smithay::wayland::compositor::with_states(&surface, |states| {
+            states
+                .data_map
+                .get::<smithay::wayland::shell::xdg::XdgToplevelSurfaceData>()
+                .and_then(|d| d.lock().ok().and_then(|d| d.app_id.clone()))
+                .unwrap_or_default()
+        })
     }
 
     /// The client's window geometry in its surface coordinates.

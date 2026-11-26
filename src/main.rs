@@ -20,6 +20,7 @@ Options:
   --theme ID                 Theme ID (default: night)
   -c, --command CMD          Run CMD in the session once the compositor is ready; repeatable
   --screenshot SECONDS:PATH  Development: save the frame after SECONDS as PNG
+  --no-xwayland              Do not start Xwayland
   --script FILE              Development: run a script of input and checks (see src/script.rs)
   -h, --help                 Show this help
 
@@ -35,6 +36,7 @@ struct Args {
     commands: Vec<String>,
     screenshot: Option<(Duration, std::path::PathBuf)>,
     script: Option<std::path::PathBuf>,
+    xwayland: bool,
     options: Options,
 }
 
@@ -45,6 +47,7 @@ fn parse_args() -> Result<Args, String> {
         commands: Vec::new(),
         screenshot: None,
         script: None,
+        xwayland: true,
         options: Options::default(),
     };
     let mut it = std::env::args().skip(1);
@@ -57,6 +60,7 @@ fn parse_args() -> Result<Args, String> {
             "--theme" => args.options.theme = Some(value()?),
             "-c" | "--command" => args.commands.push(value()?),
             "--script" => args.script = Some(value()?.into()),
+            "--no-xwayland" => args.xwayland = false,
             "--screenshot" => {
                 let v = value()?;
                 let (secs, path) = v.split_once(':').ok_or("--screenshot needs SECONDS:PATH")?;
@@ -133,9 +137,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some((delay, path)) = args.screenshot.clone() {
         reika_comp::screenshot::schedule(&event_loop.handle(), delay, path);
     }
-    for command in &args.commands {
+    // Programs start once Xwayland is ready, or after a bounded wait without
+    // it (previous attempt: no clients at all when Xwayland failed).
+    let commands = args.commands.clone();
+    let start_programs = move |state: &mut Reika, display: Option<u32>| {
         let cursors = state.cursors.borrow();
-        spawn(command, &socket, &cursors.theme, cursors.size);
+        for command in &commands {
+            spawn(command, &socket, display, &cursors.theme, cursors.size);
+        }
+    };
+    if args.xwayland {
+        reika_comp::xwayland::start(&mut state, start_programs);
+    } else {
+        start_programs(&mut state, None);
     }
 
     event_loop.run(Some(Duration::from_secs(1)), &mut state, Reika::after_round)?;
@@ -146,8 +160,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// Starts a program in the session, connected to this compositor.
 /// Programs get the cursor theme and size: on a console login nothing else
 /// sets them (previous attempt: wrong cursor theme in started programs).
-fn spawn(command: &str, socket: &std::ffi::OsStr, cursor_theme: &str, cursor_size: u32) {
-    let child = Command::new("/bin/sh")
+fn spawn(
+    command: &str,
+    socket: &std::ffi::OsStr,
+    display: Option<u32>,
+    cursor_theme: &str,
+    cursor_size: u32,
+) {
+    let mut child = Command::new("/bin/sh");
+    match display {
+        Some(n) => child.env("DISPLAY", format!(":{n}")),
+        None => child.env_remove("DISPLAY"),
+    };
+    let child = child
         .arg("-c")
         .arg(command)
         .env("WAYLAND_DISPLAY", socket)

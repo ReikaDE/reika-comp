@@ -7,5 +7,8 @@ on:
 jobs:
   rust:
     uses: ReikaDE/reika-epoch/.github/workflows/rust.yml@main
+    with:
+      # XWayland tests start a real Xwayland.
+      system-packages: xorg-xwayland
   reuse:
     uses: ReikaDE/reika-epoch/.github/workflows/reuse.yml@main

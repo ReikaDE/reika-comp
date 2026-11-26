@@ -165,7 +165,7 @@ impl PointerGrab<Reika> for MoveGrab {
             delta = event.location - self.start.location;
         }
         let loc = (self.initial_loc.to_f64() + delta).to_i32_round();
-        data.space.map_element(self.window.clone(), loc, false);
+        data.place(&self.window.clone(), loc);
         data.needs_redraw = true;
     }
 
@@ -186,6 +186,8 @@ pub struct ResizeGrab {
     pub window: ReikaWindow,
     pub edges: xdg_toplevel::ResizeEdge,
     pub initial_size: Size<i32, Logical>,
+    /// Frame location when the resize started.
+    pub initial_loc: Point<i32, Logical>,
     pub last_size: Size<i32, Logical>,
 }
 
@@ -215,20 +217,26 @@ impl PointerGrab<Reika> for ResizeGrab {
             E::Bottom | E::BottomLeft | E::BottomRight => h += delta.y,
             _ => {}
         }
-        let (min, max) = smithay::wayland::compositor::with_states(self.window.wl_surface(), |states| {
-            let mut guard = states
-                .cached_state
-                .get::<smithay::wayland::shell::xdg::SurfaceCachedState>();
-            let data = guard.current();
-            (data.min_size, data.max_size)
-        });
+        let (min, max) = self.window.size_limits();
         let clamp =
             |v: i32, lo: i32, hi: i32| v.max(lo.max(MIN_SIZE)).min(if hi > 0 { hi } else { i32::MAX });
         let size = Size::from((clamp(w, min.w, max.w), clamp(h, min.h, max.h)));
         if size != self.last_size {
             self.last_size = size;
-            self.window.toplevel().with_pending_state(|s| s.size = Some(size));
-            self.window.toplevel().send_pending_configure();
+            self.window.set_pending_size(Some(size));
+            self.window.send_configure();
+            if self.window.x11().is_some() {
+                // X11 windows move and resize in one configure: keep the
+                // opposite edge in place here.
+                let mut loc = self.initial_loc;
+                if matches!(self.edges, E::Left | E::TopLeft | E::BottomLeft) {
+                    loc.x += self.initial_size.w - size.w;
+                }
+                if matches!(self.edges, E::Top | E::TopLeft | E::TopRight) {
+                    loc.y += self.initial_size.h - size.h;
+                }
+                data.place(&self.window.clone(), loc);
+            }
         }
     }
 
@@ -244,11 +252,10 @@ impl PointerGrab<Reika> for ResizeGrab {
         if let Some(resize) = self.window.data().resize.as_mut() {
             resize.done = true;
         }
-        self.window.toplevel().with_pending_state(|s| {
-            s.states.unset(xdg_toplevel::State::Resizing);
-            s.size = Some(self.last_size);
-        });
-        self.window.toplevel().send_pending_configure();
+        self.window
+            .set_pending_state(xdg_toplevel::State::Resizing, false);
+        self.window.set_pending_size(Some(self.last_size));
+        self.window.send_configure();
     }
 
     forward_rest!();

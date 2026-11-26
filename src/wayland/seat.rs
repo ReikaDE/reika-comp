@@ -21,7 +21,7 @@ use smithay::{
 use crate::state::Reika;
 
 impl SeatHandler for Reika {
-    type KeyboardFocus = WlSurface;
+    type KeyboardFocus = crate::focus::KeyboardFocus;
     type PointerFocus = WlSurface;
     type TouchFocus = WlSurface;
 
@@ -34,9 +34,12 @@ impl SeatHandler for Reika {
         self.needs_redraw = true;
     }
 
-    fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
+    fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&crate::focus::KeyboardFocus>) {
+        use smithay::wayland::seat::WaylandFocus;
         let dh = &self.display_handle;
-        let client = focused.and_then(|s| dh.get_client(s.id()).ok());
+        let surface = focused.and_then(|f| f.wl_surface()).map(|s| s.into_owned());
+        let client = surface.as_ref().and_then(|s| dh.get_client(s.id()).ok());
+        let focused = surface.as_ref();
         set_data_device_focus(dh, seat, client.clone());
         set_primary_focus(dh, seat, client);
         self.dismiss_popups_on_focus(focused);

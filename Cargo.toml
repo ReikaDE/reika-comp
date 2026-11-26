@@ -38,6 +38,7 @@ features = [
     "renderer_gl",
     "desktop",
     "wayland_frontend",
+    "xwayland",
 ]
 
 [dev-dependencies]
@@ -46,6 +47,7 @@ wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }
 wayland-protocols-wlr = { version = "0.3.12", features = ["client"] }
 wayland-protocols-misc = { version = "0.3.12", features = ["client"] }
 tempfile = "3"
+x11rb = "0.14"
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

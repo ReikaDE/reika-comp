@@ -18,7 +18,9 @@ use smithay::{
 };
 
 use super::ReikaWindow;
+use crate::focus::KeyboardFocus;
 use crate::state::Reika;
+use smithay::wayland::seat::WaylandFocus;
 
 /// What is under a point.
 #[derive(Debug, Clone)]
@@ -114,25 +116,35 @@ impl Reika {
         None
     }
 
-    pub fn keyboard_focus(&self) -> Option<WlSurface> {
+    pub fn keyboard_focus(&self) -> Option<KeyboardFocus> {
         self.seat.get_keyboard()?.current_focus()
+    }
+
+    /// Whether the keyboard is on this surface (a layer or a Wayland window).
+    pub fn keyboard_on(&self, surface: &WlSurface) -> bool {
+        self.keyboard_focus()
+            .and_then(|f| f.wl_surface().map(|s| s.into_owned()))
+            .as_ref()
+            == Some(surface)
     }
 
     /// Moves the keyboard. An exclusive layer keeps it whatever is asked.
     /// Focus on anything but a window deactivates every window (with a configure).
-    pub fn set_keyboard_focus(&mut self, surface: Option<WlSurface>) {
+    pub fn set_keyboard_focus(&mut self, surface: Option<KeyboardFocus>) {
         let surface = match self.exclusive_layer() {
-            Some(exclusive) => Some(exclusive),
+            Some(exclusive) => Some(KeyboardFocus::Surface(exclusive)),
             None => surface,
         };
-        let is_window = surface
-            .as_ref()
-            .is_some_and(|s| self.space.elements().any(|w| w.wl_surface() == s));
+        let is_window = surface.as_ref().is_some_and(|s| {
+            self.space
+                .elements()
+                .any(|w| w.focus_target().as_ref() == Some(s))
+        });
         if !is_window {
             let all: Vec<ReikaWindow> = self.space.elements().chain(&self.minimized).cloned().collect();
             for w in all {
                 if w.0.set_activated(false) {
-                    w.toplevel().send_pending_configure();
+                    w.send_configure();
                 }
             }
         }

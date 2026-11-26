@@ -61,7 +61,7 @@ impl WlrLayerShellHandler for Reika {
     }
 
     fn layer_destroyed(&mut self, surface: WlrLayerSurface) {
-        let had_focus = self.keyboard_focus().as_ref() == Some(surface.wl_surface());
+        let had_focus = self.keyboard_on(surface.wl_surface());
         let found = self.space.outputs().find_map(|o| {
             let map = layer_map_for_output(o);
             let layer = map.layers().find(|l| l.layer_surface() == &surface).cloned();
@@ -115,13 +115,13 @@ impl Reika {
         let state = layer.cached_state();
         if state.keyboard_interactivity == KeyboardInteractivity::Exclusive
             && matches!(state.layer, Layer::Top | Layer::Overlay)
-            && self.keyboard_focus().as_ref() != Some(surface)
+            && !self.keyboard_on(surface)
         {
             tracing::info!(
                 namespace = layer.namespace(),
                 "exclusive layer takes the keyboard"
             );
-            self.set_keyboard_focus(Some(surface.clone()));
+            self.set_keyboard_focus(Some(surface.clone().into()));
         }
         true
     }
@@ -144,7 +144,7 @@ impl Reika {
     /// else the most recently used window.
     pub fn refocus(&mut self) {
         if let Some(surface) = self.exclusive_layer() {
-            self.set_keyboard_focus(Some(surface));
+            self.set_keyboard_focus(Some(surface.into()));
         } else {
             self.focus_next();
         }

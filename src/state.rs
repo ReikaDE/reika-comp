@@ -82,6 +82,10 @@ pub struct Reika {
     pub data_device_state: DataDeviceState,
     pub primary_selection_state: PrimarySelectionState,
     pub layer_shell_state: smithay::wayland::shell::wlr_layer::WlrLayerShellState,
+    pub xwayland_shell_state: smithay::wayland::xwayland_shell::XWaylandShellState,
+    pub xwm: Option<smithay::xwayland::X11Wm>,
+    /// X display number once Xwayland is ready.
+    pub xdisplay: Option<u32>,
     pub xdg_activation_state: smithay::wayland::xdg_activation::XdgActivationState,
     /// Serial of the latest pointer button press, for activation tokens.
     pub last_button_serial: Option<smithay::utils::Serial>,
@@ -134,6 +138,7 @@ impl Reika {
         smithay::wayland::cursor_shape::CursorShapeManagerState::new::<Self>(&dh);
 
         let layer_shell_state = smithay::wayland::shell::wlr_layer::WlrLayerShellState::new::<Self>(&dh);
+        let dh_for_xwayland = dh.clone();
         let xdg_activation_state = smithay::wayland::xdg_activation::XdgActivationState::new::<Self>(&dh);
 
         let mut seat_state = SeatState::new();
@@ -219,6 +224,11 @@ impl Reika {
             data_device_state,
             primary_selection_state,
             layer_shell_state,
+            xwayland_shell_state: smithay::wayland::xwayland_shell::XWaylandShellState::new::<Self>(
+                &dh_for_xwayland,
+            ),
+            xwm: None,
+            xdisplay: None,
             xdg_activation_state,
             last_button_serial: None,
             needs_redraw: true,

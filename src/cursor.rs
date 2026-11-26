@@ -150,6 +150,16 @@ impl Cursors {
         )
     }
 
+    /// The default cursor's image at the nominal size (for the X11 root window).
+    pub fn default_image(&self) -> Option<CursorImage> {
+        let images = self.load_images(CursorIcon::Default).filter(|i| !i.is_empty());
+        let Some(mut images) = images else {
+            return Some(builtin_arrow(self.size));
+        };
+        let best = (0..images.len()).min_by_key(|&i| images[i].nominal.abs_diff(self.size))?;
+        Some(images.swap_remove(best))
+    }
+
     /// The render element for a cursor with its hotspot at `pointer` (device pixels).
     pub fn element(
         &mut self,

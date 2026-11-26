@@ -294,7 +294,8 @@ impl Reika {
                 let focus = self.keyboard_focus();
                 let focus = match &focus {
                     None => "nothing".to_string(),
-                    Some(s) => self
+                    Some(crate::focus::KeyboardFocus::X11(x)) => format!("X11 window {:?}", x.title()),
+                    Some(crate::focus::KeyboardFocus::Surface(s)) => self
                         .find_window(s)
                         .map(|w| format!("window {:?}", w.title()))
                         .or_else(|| {

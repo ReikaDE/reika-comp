@@ -27,6 +27,10 @@ impl CompositorHandler for Reika {
     }
 
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
+        // Xwayland's connection carries Smithay's own client data.
+        if let Some(xwayland) = client.get_data::<smithay::xwayland::XWaylandClientData>() {
+            return &xwayland.compositor_state;
+        }
         &client
             .get_data::<ClientState>()
             .expect("client data")
@@ -63,7 +67,8 @@ impl CompositorHandler for Reika {
 
 impl Reika {
     fn toplevel_committed(&mut self, window: &crate::shell::ReikaWindow) {
-        let initial_sent = with_states(window.wl_surface(), |states| {
+        let Some(toplevel) = window.xdg() else { return };
+        let initial_sent = with_states(toplevel.wl_surface(), |states| {
             states
                 .data_map
                 .get::<XdgToplevelSurfaceData>()

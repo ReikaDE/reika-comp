@@ -6,7 +6,7 @@ Smithay (the `ReikaDE/smithay` fork at the revision pinned in
 
 ## Status
 
-Phase 1, milestones 1 (nested window manager) and 2 (clients, in progress):
+Phase 1, milestones 1 (nested window manager) and 2 (clients):
 
 - winit (nested) and headless backends; KMS comes later in Phase 1
 - `xdg-shell` toplevels and popups; placement, focus and activation,
@@ -26,7 +26,11 @@ Phase 1, milestones 1 (nested window manager) and 2 (clients, in progress):
   cursor in every backend
 - `xdg-activation`: focus moves only with a token made from a recent user
   input; other requests mark the window as wanting attention
-- XWayland comes next
+- XWayland: started at launch (programs from `-c` start once it is ready,
+  or after 5 seconds without it), its output in the log; frames by Motif
+  hints; menus and tooltips where the X server put them; fullscreen,
+  including undecorated output-sized windows and
+  `_NET_WM_FULLSCREEN_MONITORS`; clipboard and primary selection both ways
 
 ## Building
 
@@ -54,6 +58,7 @@ cargo run -- -c alacritty
 | `--theme ID` | Theme from `reika-theme` (default `night`) |
 | `-c`, `--command CMD` | Start a program once the compositor is ready; repeatable |
 | `--screenshot SECONDS:PATH` | Save the frame after SECONDS as PNG (development) |
+| `--no-xwayland` | Do not start Xwayland |
 | `--script FILE` | Drive input and log window geometry (development; commands in `src/script.rs`) |
 
 Environment: `XCURSOR_THEME` and `XCURSOR_SIZE` (also passed to started
@@ -72,6 +77,8 @@ Window titles use the theme's UI font (Chakra Petch, from `reika-fonts`) with
 the system's Japanese fallback; without it installed they use a system sans.
 
 ## Tests
+
+XWayland tests (`tests/x11.rs`) need the `Xwayland` binary.
 
 `cargo test` runs the compositor headless with scripted Wayland clients in the
 same thread (`tests/common`), including a regression test for each earlier bug

@@ -6,6 +6,7 @@
 pub mod backend;
 pub mod cursor;
 pub mod decoration;
+pub mod focus;
 pub mod input;
 pub mod logging;
 pub mod render;
@@ -15,5 +16,6 @@ pub mod shell;
 pub mod state;
 pub mod theme;
 mod wayland;
+pub mod xwayland;
 
 pub use state::{Options, Reika};

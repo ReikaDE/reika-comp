@@ -207,7 +207,7 @@ impl Reika {
                     // one that never does leaves focus alone. Never raises windows.
                     use smithay::wayland::shell::wlr_layer::KeyboardInteractivity;
                     if layer.cached_state().keyboard_interactivity != KeyboardInteractivity::None {
-                        self.set_keyboard_focus(Some(layer.wl_surface().clone()));
+                        self.set_keyboard_focus(Some(layer.wl_surface().clone().into()));
                     }
                 }
                 None => self.focus_window(None, serial),

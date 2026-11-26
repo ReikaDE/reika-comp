@@ -183,6 +183,34 @@ impl Fixture {
         panic!("roundtrip did not finish");
     }
 
+    /// Starts Xwayland and waits (up to 15 s) until it is ready.
+    pub fn start_xwayland(&mut self) -> u32 {
+        reika_comp::xwayland::start(&mut self.state, |_, _| {});
+        assert!(
+            self.pump_until(Duration::from_secs(15), |s| s.xwm.is_some()),
+            "Xwayland ready"
+        );
+        self.state.xdisplay.expect("display number")
+    }
+
+    /// Runs the event loop (rendering as the headless timer would) until
+    /// `done` holds or the timeout passes.
+    pub fn pump_until(&mut self, timeout: Duration, done: impl Fn(&Reika) -> bool) -> bool {
+        let start = std::time::Instant::now();
+        while start.elapsed() < timeout {
+            if done(&self.state) {
+                return true;
+            }
+            self.event_loop
+                .dispatch(Some(Duration::from_millis(5)), &mut self.state)
+                .expect("dispatch");
+            self.state.after_round();
+            headless::render(&mut self.state);
+            self.state.after_round();
+        }
+        done(&self.state)
+    }
+
     pub fn windows(&self) -> Vec<ReikaWindow> {
         self.state.space.elements().cloned().collect()
     }
@@ -198,7 +226,7 @@ impl Fixture {
             .chain(&self.state.unmapped)
             .find(|s| {
                 use smithay::reexports::wayland_server::Resource;
-                s.wl_surface().id().protocol_id() == id
+                s.wl_surface().is_some_and(|s| s.id().protocol_id() == id)
             })
             .cloned()
             .expect("server window")
