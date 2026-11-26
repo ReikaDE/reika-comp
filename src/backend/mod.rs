@@ -14,7 +14,7 @@ pub enum Backend {
     /// the state to render.
     None,
     Winit(Box<winit::WinitBackend>),
-    Headless(headless::HeadlessBackend),
+    Headless(Box<headless::HeadlessBackend>),
 }
 
 impl Backend {

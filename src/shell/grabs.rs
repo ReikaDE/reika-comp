@@ -128,7 +128,13 @@ pub struct MoveGrab {
     pub window: ReikaWindow,
     /// Frame location when the grab started.
     pub initial_loc: Point<i32, Logical>,
+    /// A maximized window is restored once the pointer really moves, not on
+    /// the press (which may be the first half of a double click).
+    pub restore_on_drag: bool,
 }
+
+/// Pointer travel that turns a press on a maximized title bar into a drag.
+const DRAG_THRESHOLD: f64 = 6.0;
 
 impl PointerGrab<Reika> for MoveGrab {
     fn motion(
@@ -139,7 +145,25 @@ impl PointerGrab<Reika> for MoveGrab {
         event: &MotionEvent,
     ) {
         handle.motion(data, None, event);
-        let delta = event.location - self.start.location;
+        let mut delta = event.location - self.start.location;
+        if self.restore_on_drag {
+            if delta.x.hypot(delta.y) < DRAG_THRESHOLD {
+                return;
+            }
+            // Restore under the pointer, keeping the grabbed point at the same
+            // fraction of the title bar's width.
+            self.restore_on_drag = false;
+            let frame = data.space.element_geometry(&self.window).unwrap_or_default();
+            let restored_w = self.window.data().restore.map_or(frame.size.w, |r| r.size.w + 2);
+            let fraction =
+                ((self.start.location.x - frame.loc.x as f64) / frame.size.w.max(1) as f64).clamp(0.0, 1.0);
+            data.unmaximize(&self.window);
+            self.initial_loc = Point::from((
+                (self.start.location.x - fraction * restored_w as f64).round() as i32,
+                frame.loc.y,
+            ));
+            delta = event.location - self.start.location;
+        }
         let loc = (self.initial_loc.to_f64() + delta).to_i32_round();
         data.space.map_element(self.window.clone(), loc, false);
         data.needs_redraw = true;

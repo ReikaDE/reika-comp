@@ -6,21 +6,22 @@ Smithay (the `ReikaDE/smithay` fork at the revision pinned in
 
 ## Status
 
-Phase 1, milestone 1 (nested window manager), in progress:
+Phase 1, milestone 1 (nested window manager):
 
 - winit (nested) and headless backends; KMS comes later in Phase 1
 - `xdg-shell` toplevels and popups; placement, focus and activation,
-  move, resize, maximize, minimize, fullscreen
+  move, resize, maximize (also by double-clicking the title bar),
+  minimize, fullscreen
 - decoration negotiation (`xdg-decoration` and KDE server decoration);
-  frames are placeholders until the shader-drawn frames land
+  frames drawn by one GLES pixel shader (chamfer, outline, glow, shadow)
+  with the title in the theme's UI font and line-icon controls
 - `wl_shm`, `linux-dmabuf` (nested), viewporter, fractional scale,
   clipboard, primary selection, drag and drop
 
 ## Building
 
 Requires [`just`](https://github.com/casey/just), Rust (edition 2024), and the
-development files for Wayland, libxkbcommon, Mesa (EGL/GLES), libdrm, and
-Pixman.
+development files for Wayland, libxkbcommon, Mesa (EGL/GLES), and libdrm.
 
 ```sh
 just build
@@ -43,9 +44,12 @@ cargo run -- -c alacritty
 | `--theme ID` | Theme from `reika-theme` (default `night`) |
 | `-c`, `--command CMD` | Start a program once the compositor is ready; repeatable |
 | `--screenshot SECONDS:PATH` | Save the frame after SECONDS as PNG (development) |
+| `--script FILE` | Drive input and log window geometry (development; commands in `src/script.rs`) |
 
 Environment: `REIKA_SCALE` (nested output scale), `REIKA_XKB_LAYOUT` and
-`REIKA_XKB_MODEL` (for example `jp` and `jp106`), `REIKA_THEME_DIR`, `RUST_LOG`.
+`REIKA_XKB_MODEL` (for example `jp` and `jp106`), `REIKA_THEME_DIR`,
+`REIKA_HEADLESS_GPU=1` (headless on a hardware EGL device instead of Mesa's
+software one), `RUST_LOG`.
 
 Logs go to stderr and to `$XDG_STATE_HOME/reika/comp.log` (the previous run's
 log is kept as `comp.log.old`).
@@ -53,15 +57,25 @@ log is kept as `comp.log.old`).
 Key bindings so far: Alt+Tab and Alt+Shift+Tab (every window, minimized ones
 included), Alt+F4 (close), Ctrl+Alt+Backspace (quit).
 
+Window titles use the theme's UI font (Chakra Petch, from `reika-fonts`) with
+the system's Japanese fallback; without it installed they use a system sans.
+
 ## Tests
 
 `cargo test` runs the compositor headless with scripted Wayland clients in the
 same thread (`tests/common`), including a regression test for each earlier bug
-that can be reproduced without hardware.
+that can be reproduced without hardware. Rendering uses Mesa's software
+rasterizer, so frames are compared with golden images in `tests/golden`
+(titles left empty, so installed fonts do not matter). After a deliberate
+change, regenerate and look at them:
+
+```sh
+REIKA_UPDATE_GOLDEN=1 cargo test --test frames
+```
 
 See `CONTRIBUTING.md` for the rules every Reika repository follows.
 
 ## License
 
-`GPL-3.0-or-later`, see `LICENSES/`. `resources/fallback-theme.toml` is a copy
-of `reika-theme` output under MIT.
+`GPL-3.0-or-later`, see `LICENSES/`. `resources/fallback-theme.toml` and
+`tests/data/theme/` are copies of `reika-theme` output under MIT.

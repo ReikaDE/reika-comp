@@ -24,7 +24,9 @@ use smithay::{
     wayland::seat::WaylandFocus,
 };
 
-pub use window::{FramePart, ReikaWindow, Resize, Restore, WindowData, WindowRenderElement, frame_extra};
+pub use window::{
+    BORDER, FramePart, ReikaWindow, Resize, Restore, WindowData, WindowRenderElement, frame_extra,
+};
 
 use crate::state::Reika;
 
@@ -237,7 +239,7 @@ impl Reika {
         };
         self.save_restore(window);
         let area = self.work_area(&output);
-        let extra = frame_extra(window.has_frame(), window.data().titlebar_height);
+        let extra = frame_extra(window.has_frame(), window.titlebar_height());
         window.toplevel().with_pending_state(|state| {
             state.states.set(xdg_toplevel::State::Maximized);
             state.states.unset(xdg_toplevel::State::Fullscreen);
@@ -359,29 +361,11 @@ impl Reika {
         let Some(initial) = self.space.element_location(window) else {
             return;
         };
-        if window.is_maximized() {
-            // Dragging a maximized window restores it under the pointer.
-            let restore = window.data().restore;
-            self.unmaximize(window);
-            let width = restore.map(|r| r.size.w).unwrap_or(400) as f64;
-            let ptr = start.location;
-            let loc = Point::from(((ptr.x - width / 2.0) as i32, (ptr.y - 10.0) as i32));
-            self.space.map_element(window.clone(), loc, false);
-            let grab = grabs::MoveGrab {
-                start,
-                window: window.clone(),
-                initial_loc: loc,
-            };
-            self.seat
-                .get_pointer()
-                .expect("pointer")
-                .set_grab(self, grab, serial, Focus::Clear);
-            return;
-        }
         let grab = grabs::MoveGrab {
             start,
             window: window.clone(),
             initial_loc: initial,
+            restore_on_drag: window.is_maximized(),
         };
         self.seat
             .get_pointer()

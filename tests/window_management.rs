@@ -362,3 +362,63 @@ fn frame_and_client_pixels() {
     assert_eq!(shot.pixel(x + 200, y + title + 100), BLUE, "client");
     assert_eq!(shot.pixel(10, 10), argb(theme.color("surface-000")), "background");
 }
+
+#[test]
+fn double_click_on_the_title_bar_toggles_maximize() {
+    let mut f = Fixture::new(&["1920x1080"]);
+    let mut c = f.client();
+    let w = mapped_window(&mut f, &mut c);
+    let loc = f.frame_location(&w).unwrap();
+    let (x, y) = (loc.x as f64 + 60.0, loc.y as f64 + 15.0);
+    f.click(x, y);
+    f.click(x, y);
+    f.roundtrip(&mut c);
+    assert!(c.last_configure(&w).has(State::Maximized));
+}
+
+#[test]
+fn double_click_restores_a_maximized_window_and_dragging_unmaximizes() {
+    let mut f = Fixture::new(&["1920x1080"]);
+    let mut c = f.client();
+    let w = mapped_window(&mut f, &mut c);
+    let before = f.frame_location(&w).unwrap();
+    w.toplevel.set_maximized();
+    f.roundtrip(&mut c);
+    c.ack_and_draw(&w, None, BLUE);
+    f.roundtrip(&mut c);
+
+    // A press alone does not restore.
+    f.click(600.0, 15.0);
+    f.roundtrip(&mut c);
+    assert!(c.last_configure(&w).has(State::Maximized));
+    f.state.last_title_press = None;
+
+    // A double click does.
+    f.click(600.0, 15.0);
+    f.click(600.0, 15.0);
+    f.roundtrip(&mut c);
+    assert!(!c.last_configure(&w).has(State::Maximized));
+    c.ack_and_draw(&w, None, BLUE);
+    f.roundtrip(&mut c);
+    assert_eq!(f.frame_location(&w), Some(before));
+
+    // Dragging a maximized title bar restores it under the pointer.
+    f.state.last_title_press = None;
+    w.toplevel.set_maximized();
+    f.roundtrip(&mut c);
+    c.ack_and_draw(&w, None, BLUE);
+    f.roundtrip(&mut c);
+    f.move_pointer(960.0, 15.0);
+    f.state
+        .pointer_button(BTN_LEFT, ButtonState::Pressed, InputTime::now());
+    f.move_pointer(1000.0, 200.0);
+    f.state
+        .pointer_button(BTN_LEFT, ButtonState::Released, InputTime::now());
+    f.roundtrip(&mut c);
+    assert!(!c.last_configure(&w).has(State::Maximized));
+    let loc = f.frame_location(&w).unwrap();
+    assert!(
+        loc.x < 1000 && loc.x + 402 > 1000,
+        "the window is under the pointer: {loc:?}"
+    );
+}

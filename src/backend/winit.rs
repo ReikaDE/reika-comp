@@ -130,7 +130,7 @@ pub fn init(
 /// rendering and swapping broke the next swap.)
 fn capture(
     renderer: &mut GlesRenderer,
-    elements: &[render::OutputRenderElement<GlesRenderer, crate::shell::WindowRenderElement<GlesRenderer>>],
+    elements: &[render::OutputRenderElement],
     size: smithay::utils::Size<i32, smithay::utils::Physical>,
     scale: f64,
     clear: [f32; 4],

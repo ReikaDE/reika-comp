@@ -14,3 +14,15 @@ path = "resources/fallback-theme.toml"
 precedence = "override"
 SPDX-FileCopyrightText = "2026 ReikaDE contributors"
 SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "tests/data/theme/*.toml"
+precedence = "override"
+SPDX-FileCopyrightText = "2026 ReikaDE contributors"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "tests/golden/*.png"
+precedence = "override"
+SPDX-FileCopyrightText = "2026 ReikaDE contributors"
+SPDX-License-Identifier = "GPL-3.0-or-later"

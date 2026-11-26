@@ -7,11 +7,11 @@ use std::time::Duration;
 
 use smithay::{
     backend::renderer::{
-        ImportAll, ImportMem, Renderer, Texture,
         element::{
             Kind,
             surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
         },
+        gles::GlesRenderer,
     },
     desktop::{
         space::{SpaceRenderElements, space_render_elements},
@@ -27,9 +27,9 @@ use smithay::{
 use crate::{shell::WindowRenderElement, state::Reika};
 
 render_elements! {
-    pub OutputRenderElement<R, E> where R: ImportAll + ImportMem;
-    Space = SpaceRenderElements<R, E>,
-    Surface = WaylandSurfaceRenderElement<R>,
+    pub OutputRenderElement<=GlesRenderer>;
+    Space = SpaceRenderElements<GlesRenderer, WindowRenderElement>,
+    Surface = WaylandSurfaceRenderElement<GlesRenderer>,
 }
 
 /// Background behind every window until the shell draws a wallpaper.
@@ -38,15 +38,11 @@ pub fn clear_color(state: &Reika) -> [f32; 4] {
 }
 
 /// Everything on an output, front to back: drag icon, cursor, windows.
-pub fn output_elements<R>(
+pub fn output_elements(
     state: &Reika,
-    renderer: &mut R,
+    renderer: &mut GlesRenderer,
     output: &Output,
-) -> Vec<OutputRenderElement<R, WindowRenderElement<R>>>
-where
-    R: Renderer + ImportAll + ImportMem,
-    R::TextureId: Clone + Texture + 'static,
-{
+) -> Vec<OutputRenderElement> {
     let mut elements = Vec::new();
     let Some(output_geo) = state.space.output_geometry(output) else {
         return elements;

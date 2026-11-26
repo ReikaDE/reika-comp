@@ -11,12 +11,8 @@ use std::cell::{RefCell, RefMut};
 
 use smithay::{
     backend::renderer::{
-        ImportAll, ImportMem, Renderer, Texture,
-        element::{
-            AsRenderElements, Kind,
-            solid::{SolidColorBuffer, SolidColorRenderElement},
-            surface::WaylandSurfaceRenderElement,
-        },
+        element::{AsRenderElements, surface::WaylandSurfaceRenderElement},
+        gles::GlesRenderer,
     },
     desktop::{Window, WindowSurfaceType, space::SpaceElement},
     output::Output,
@@ -31,11 +27,14 @@ use smithay::{
     wayland::shell::xdg::ToplevelSurface,
 };
 
-use crate::theme::Theme;
+use crate::{
+    decoration::{FrameCache, FrameElement, FrameInput, FrameStyle, controls, frame_element},
+    theme::Theme,
+};
 
 /// Width of the invisible band outside the frame that starts a resize.
 pub const RESIZE_BAND: i32 = 6;
-/// Outline width in logical pixels (the S6b shader will snap it to device pixels).
+/// Outline width in logical pixels (drawn as floor(scale) device pixels).
 pub const BORDER: i32 = 1;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -69,26 +68,6 @@ pub struct Resize {
     pub done: bool,
 }
 
-/// A rectangle of the frame: location, size, color, and its buffer.
-type FramePiece = (
-    Point<i32, Logical>,
-    Size<i32, Logical>,
-    [f32; 4],
-    fn(&mut FrameBuffers) -> &mut SolidColorBuffer,
-);
-
-/// Frame buffers; ids and commit counters let damage tracking skip unchanged parts.
-#[derive(Debug, Default)]
-struct FrameBuffers {
-    title: SolidColorBuffer,
-    accent: SolidColorBuffer,
-    top: SolidColorBuffer,
-    bottom: SolidColorBuffer,
-    left: SolidColorBuffer,
-    right: SolidColorBuffer,
-    button: SolidColorBuffer,
-}
-
 #[derive(Debug, Default)]
 pub struct WindowData {
     pub restore: Option<Restore>,
@@ -97,31 +76,9 @@ pub struct WindowData {
     pub resize: Option<Resize>,
     /// Frame part under the pointer, for hover colors.
     pub hover: Option<FramePart>,
-    /// Theme values the frame is laid out with.
-    pub titlebar_height: i32,
-    pub colors: FrameColors,
-    buffers: FrameBuffers,
-}
-
-#[derive(Debug, Default, Clone, Copy)]
-pub struct FrameColors {
-    pub title: [f32; 4],
-    pub active: [f32; 4],
-    pub inactive: [f32; 4],
-    pub hover: [f32; 4],
-    pub close_hover: [f32; 4],
-}
-
-impl FrameColors {
-    pub fn from_theme(theme: &Theme) -> FrameColors {
-        FrameColors {
-            title: theme.color("surface-300").premultiplied(),
-            active: theme.color("cyan").premultiplied(),
-            inactive: theme.color("line-strong").premultiplied(),
-            hover: theme.color("surface-400").premultiplied(),
-            close_hover: theme.color("danger").premultiplied(),
-        }
-    }
+    /// Theme values the frame is drawn with.
+    pub style: Option<FrameStyle>,
+    frame: FrameCache,
 }
 
 impl ReikaWindow {
@@ -129,8 +86,7 @@ impl ReikaWindow {
         let window = ReikaWindow(Window::new_wayland_window(toplevel));
         window.0.user_data().insert_if_missing(|| {
             RefCell::new(WindowData {
-                titlebar_height: theme.titlebar_height,
-                colors: FrameColors::from_theme(theme),
+                style: Some(FrameStyle::from_theme(theme)),
                 ..Default::default()
             })
         });
@@ -186,10 +142,29 @@ impl ReikaWindow {
             || crate::wayland::kde_server_side(self.wl_surface()) == Some(true)
     }
 
+    pub fn titlebar_height(&self) -> i32 {
+        self.data().style.as_ref().map_or(0, |s| s.titlebar_height)
+    }
+
+    /// Logical pixels the shadow reaches beyond the frame.
+    fn shadow_margin(&self) -> i32 {
+        self.data().style.as_ref().map_or(0, |s| s.margin)
+    }
+
+    pub fn title(&self) -> String {
+        smithay::wayland::compositor::with_states(self.wl_surface(), |states| {
+            states
+                .data_map
+                .get::<smithay::wayland::shell::xdg::XdgToplevelSurfaceData>()
+                .and_then(|d| d.lock().ok().and_then(|d| d.title.clone()))
+                .unwrap_or_default()
+        })
+    }
+
     /// Offset of the client's window geometry from the frame's top-left.
     pub fn frame_offset(&self) -> Point<i32, Logical> {
         if self.has_frame() {
-            (BORDER, BORDER + self.data().titlebar_height).into()
+            (BORDER, BORDER + self.titlebar_height()).into()
         } else {
             (0, 0).into()
         }
@@ -197,7 +172,7 @@ impl ReikaWindow {
 
     /// Frame size added to a client size.
     pub fn frame_extra(&self) -> Size<i32, Logical> {
-        frame_extra(self.has_frame(), self.data().titlebar_height)
+        frame_extra(self.has_frame(), self.titlebar_height())
     }
 
     /// The client's window geometry in its surface coordinates.
@@ -257,76 +232,52 @@ impl ReikaWindow {
         if !self.has_frame() {
             return None;
         }
-        let title = self.data().titlebar_height as f64;
+        let title = self.titlebar_height() as f64;
         if p.y < b + title {
-            let from_right = w - b - p.x;
-            return Some(match (from_right / title) as i32 {
-                0 => FramePart::Close,
-                1 => FramePart::Maximize,
-                2 => FramePart::Minimize,
-                _ => FramePart::Title,
-            });
+            let buttons = controls(frame.size.w, BORDER, |v| v.round() as i32);
+            let parts = [FramePart::Minimize, FramePart::Maximize, FramePart::Close];
+            for ((x, y, w, h), part) in buttons.into_iter().zip(parts) {
+                let (x, y, w, h) = (x as f64, y as f64, w as f64, h as f64);
+                if p.x >= x && p.x < x + w && p.y >= y && p.y < y + h {
+                    return Some(part);
+                }
+            }
+            return Some(FramePart::Title);
         }
         None
     }
 
-    fn frame_elements(
+    /// The frame's render element, built outward from the client's
+    /// device-pixel rectangle. `location` is the client surface's origin.
+    fn frame_element(
         &self,
+        renderer: &mut GlesRenderer,
         location: Point<i32, Physical>,
         scale: Scale<f64>,
-        alpha: f32,
-    ) -> Vec<SolidColorRenderElement> {
-        let frame = self.frame_rect();
-        let activated = self.is_activated();
-        let mut data = self.data();
-        let colors = data.colors;
-        let title_h = data.titlebar_height;
-        let hover = data.hover;
-        let outline = if activated { colors.active } else { colors.inactive };
-        let (w, h) = (frame.size.w, frame.size.h);
-        let b = BORDER;
-
-        let mut parts: Vec<FramePiece> = vec![
-            ((0, 0).into(), (w, b).into(), outline, |f| &mut f.top),
-            ((0, h - b).into(), (w, b).into(), outline, |f| &mut f.bottom),
-            ((0, b).into(), (b, h - 2 * b).into(), outline, |f| &mut f.left),
-            ((w - b, b).into(), (b, h - 2 * b).into(), outline, |f| {
-                &mut f.right
-            }),
-        ];
-        if activated {
-            parts.push(((b, b).into(), (w - 2 * b, 2).into(), colors.active, |f| {
-                &mut f.accent
-            }));
-        }
-        let button = match hover {
-            Some(FramePart::Close) => Some((0, colors.close_hover)),
-            Some(FramePart::Maximize) => Some((1, colors.hover)),
-            Some(FramePart::Minimize) => Some((2, colors.hover)),
-            _ => None,
+    ) -> Option<FrameElement> {
+        let client = self.client_geometry();
+        let client = Rectangle::new(
+            location + client.loc.to_physical_precise_round(scale),
+            client.size.to_physical_precise_round(scale),
+        );
+        let input = FrameInput {
+            client,
+            scale: scale.x,
+            active: self.is_activated(),
+            square: self.is_maximized(),
+            hover: self.data().hover,
+            title: self.title(),
         };
-        if let Some((index, color)) = button {
-            let x = w - b - (index + 1) * title_h;
-            parts.push(((x, b).into(), (title_h, title_h).into(), color, |f| &mut f.button));
+        let mut data = self.data();
+        let WindowData { style, frame, .. } = &mut *data;
+        let style = style.as_ref()?;
+        match frame_element(renderer, style, frame, input) {
+            Ok(element) => Some(element),
+            Err(e) => {
+                tracing::warn!("frame: {e:?}");
+                None
+            }
         }
-        parts.push(((b, b).into(), (w - 2 * b, title_h).into(), colors.title, |f| {
-            &mut f.title
-        }));
-
-        let mut elements = Vec::with_capacity(parts.len());
-        for (loc, size, color, buffer) in parts {
-            let buffer = buffer(&mut data.buffers);
-            buffer.update(size, color);
-            let at = location + (frame.loc + loc).to_physical_precise_round(scale);
-            elements.push(SolidColorRenderElement::from_buffer(
-                buffer,
-                at,
-                scale,
-                alpha,
-                Kind::Unspecified,
-            ));
-        }
-        elements
     }
 }
 
@@ -354,12 +305,19 @@ impl SpaceElement for ReikaWindow {
         if self.is_fullscreen() {
             return bbox;
         }
+        // The resize band, and for framed windows the glow and shadow, which
+        // are drawn (and damaged) but never take input.
         let frame = self.frame_rect();
-        let band = Rectangle::new(
-            frame.loc - Point::from((RESIZE_BAND, RESIZE_BAND)),
-            frame.size + Size::from((2 * RESIZE_BAND, 2 * RESIZE_BAND)),
+        let reach = if self.has_frame() {
+            self.shadow_margin().max(RESIZE_BAND)
+        } else {
+            RESIZE_BAND
+        };
+        let outer = Rectangle::new(
+            frame.loc - Point::from((reach, reach)),
+            frame.size + Size::from((2 * reach, 2 * reach)),
         );
-        bbox.merge(band)
+        bbox.merge(outer)
     }
 
     fn is_in_input_region(&self, point: &Point<f64, Logical>) -> bool {
@@ -388,39 +346,33 @@ impl SpaceElement for ReikaWindow {
 }
 
 render_elements! {
-    pub WindowRenderElement<R> where R: ImportAll + ImportMem;
-    Surface = WaylandSurfaceRenderElement<R>,
-    Frame = SolidColorRenderElement,
+    pub WindowRenderElement<=GlesRenderer>;
+    Surface = WaylandSurfaceRenderElement<GlesRenderer>,
+    Frame = FrameElement,
 }
 
-impl<R> AsRenderElements<R> for ReikaWindow
-where
-    R: Renderer + ImportAll + ImportMem,
-    R::TextureId: Clone + Texture + 'static,
-{
-    type RenderElement = WindowRenderElement<R>;
+impl AsRenderElements<GlesRenderer> for ReikaWindow {
+    type RenderElement = WindowRenderElement;
 
     fn render_elements<C: From<Self::RenderElement>>(
         &self,
-        renderer: &mut R,
+        renderer: &mut GlesRenderer,
         location: Point<i32, Physical>,
         scale: Scale<f64>,
         alpha: f32,
     ) -> Vec<C> {
         // Front to back: client (and its popups) above the frame.
-        let mut elements: Vec<C> = AsRenderElements::<R>::render_elements::<WindowRenderElement<R>>(
+        let mut elements: Vec<C> = AsRenderElements::<GlesRenderer>::render_elements::<WindowRenderElement>(
             &self.0, renderer, location, scale, alpha,
         )
         .into_iter()
         .map(C::from)
         .collect();
-        if self.has_frame() && !SpaceElement::bbox(&self.0).is_empty() {
-            elements.extend(
-                self.frame_elements(location, scale, alpha)
-                    .into_iter()
-                    .map(WindowRenderElement::Frame)
-                    .map(C::from),
-            );
+        if self.has_frame()
+            && !SpaceElement::bbox(&self.0).is_empty()
+            && let Some(frame) = self.frame_element(renderer, location, scale)
+        {
+            elements.push(C::from(WindowRenderElement::Frame(frame)));
         }
         elements
     }

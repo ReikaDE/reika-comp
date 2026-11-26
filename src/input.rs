@@ -23,6 +23,9 @@ use crate::{
 
 pub const BTN_LEFT: u32 = 0x110;
 
+/// Longest gap between the presses of a double click on a title bar.
+const DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(400);
+
 /// What the pointer is over: a client surface with its origin, or a window's frame part.
 type PointerTarget = (
     Option<(WlSurface, Point<f64, Logical>)>,
@@ -217,7 +220,20 @@ impl Reika {
                 pointer.frame(self);
                 if button == BTN_LEFT {
                     match part {
-                        FramePart::Title => self.start_move(&window, start, serial),
+                        FramePart::Title => {
+                            // A second press within the double-click time toggles maximize.
+                            let now = std::time::Instant::now();
+                            let double = self
+                                .last_title_press
+                                .take()
+                                .is_some_and(|(w, at)| w == window && now.duration_since(at) < DOUBLE_CLICK);
+                            if double {
+                                self.toggle_maximize(&window);
+                            } else {
+                                self.last_title_press = Some((window.clone(), now));
+                                self.start_move(&window, start, serial);
+                            }
+                        }
                         FramePart::Edge(edges) => self.start_resize(&window, edges, start, serial),
                         _ => {}
                     }

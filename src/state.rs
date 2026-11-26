@@ -59,6 +59,8 @@ pub struct Reika {
     /// Frame part under the pointer, and the one a button press started on.
     pub frame_hover: Option<(ReikaWindow, FramePart)>,
     pub frame_pressed: Option<(ReikaWindow, FramePart)>,
+    /// Last press on a title bar, for double clicks.
+    pub last_title_press: Option<(ReikaWindow, std::time::Instant)>,
 
     // Seat.
     pub seat: Seat<Reika>,
@@ -89,6 +91,8 @@ pub struct Options {
     /// Socket name; `None` picks the first free `wayland-N`. Tests pass `Some("")` for no socket.
     pub socket: Option<String>,
     pub theme: Option<String>,
+    /// Directory to load the theme from instead of the search path (tests).
+    pub theme_dir: Option<std::path::PathBuf>,
     pub xkb_layout: String,
     pub xkb_model: String,
 }
@@ -127,7 +131,10 @@ impl Reika {
             .expect("keyboard with the configured xkb layout");
         seat.add_pointer();
 
-        let theme = Theme::load(options.theme.as_deref().unwrap_or("night"));
+        let theme = Theme::load(
+            options.theme.as_deref().unwrap_or("night"),
+            options.theme_dir.as_deref(),
+        );
 
         let socket_name = match options.socket.as_deref() {
             Some("") => None,
@@ -175,6 +182,7 @@ impl Reika {
             switcher: None,
             frame_hover: None,
             frame_pressed: None,
+            last_title_press: None,
             seat,
             cursor_status: CursorImageStatus::default_named(),
             dnd_icon: None,

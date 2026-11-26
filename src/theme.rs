@@ -56,6 +56,26 @@ struct File {
     color: HashMap<String, String>,
     radius: HashMap<String, i32>,
     size: HashMap<String, i32>,
+    shadow: HashMap<String, Vec<ShadowLayer>>,
+    font: HashMap<String, Vec<String>>,
+    #[serde(rename = "type")]
+    type_: HashMap<String, TypeStyle>,
+}
+
+/// One layer of a shadow token. `sigma` is the Gaussian standard deviation.
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub struct ShadowLayer {
+    pub x: f64,
+    pub y: f64,
+    pub sigma: f64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TypeStyle {
+    pub family: String,
+    pub size: f64,
+    #[serde(rename = "line-height")]
+    pub line_height: f64,
 }
 
 /// The tokens the compositor uses.
@@ -67,6 +87,14 @@ pub struct Theme {
     colors: HashMap<String, Color>,
     pub titlebar_height: i32,
     pub chamfer: i32,
+    /// Glow around active windows (the blurred layer of `glow-cyan`).
+    pub glow: ShadowLayer,
+    /// Window drop shadow (`elevation`).
+    pub elevation: ShadowLayer,
+    /// Font families of the UI font, in fallback order.
+    pub ui_fonts: Vec<String>,
+    /// Window titles use the body style.
+    pub body: TypeStyle,
 }
 
 #[derive(Debug)]
@@ -83,6 +111,7 @@ impl std::error::Error for ThemeError {}
 /// Colors the compositor draws with; a theme missing one is rejected.
 const REQUIRED_COLORS: &[&str] = &[
     "surface-000",
+    "surface-200",
     "surface-300",
     "surface-400",
     "line-strong",
@@ -91,6 +120,7 @@ const REQUIRED_COLORS: &[&str] = &[
     "cyan",
     "cyan-glow",
     "danger",
+    "on-neon",
     "shade",
 ];
 
@@ -116,7 +146,23 @@ impl Theme {
                 .copied()
                 .ok_or_else(|| ThemeError(format!("missing length {name}")))
         };
+        let shadow = |name: &str| {
+            file.shadow
+                .get(name)
+                .and_then(|layers| layers.iter().rev().find(|l| l.sigma > 0.0).copied())
+                .ok_or_else(|| ThemeError(format!("missing blurred shadow {name}")))
+        };
+        let body = file
+            .type_
+            .get("body")
+            .cloned()
+            .ok_or_else(|| ThemeError("missing type body".into()))?;
+        let ui_fonts = file.font.get(&body.family).cloned().unwrap_or_default();
         Ok(Theme {
+            glow: shadow("glow-cyan")?,
+            elevation: shadow("elevation")?,
+            ui_fonts,
+            body,
             id: file.id,
             dark: file.dark,
             source: None,
@@ -130,9 +176,14 @@ impl Theme {
         Theme::parse(FALLBACK).expect("built-in theme parses")
     }
 
-    /// Loads theme `id` from the search path, falling back to the built-in copy.
-    pub fn load(id: &str) -> Theme {
-        for dir in search_path() {
+    /// Loads theme `id` from `dir` if given, else from the search path,
+    /// falling back to the built-in copy.
+    pub fn load(id: &str, dir: Option<&std::path::Path>) -> Theme {
+        let dirs = match dir {
+            Some(dir) => vec![dir.to_path_buf()],
+            None => search_path(),
+        };
+        for dir in dirs {
             let path = dir.join(format!("{id}.toml"));
             let Ok(text) = std::fs::read_to_string(&path) else {
                 continue;

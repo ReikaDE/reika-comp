@@ -51,10 +51,17 @@ pub struct Fixture {
 
 impl Fixture {
     pub fn new(outputs: &[&str]) -> Fixture {
+        Self::with_theme(outputs, "night")
+    }
+
+    /// A fixture with a theme from `tests/data/theme`.
+    pub fn with_theme(outputs: &[&str], theme: &str) -> Fixture {
         let event_loop = EventLoop::<Reika>::try_new().expect("event loop");
         let display = Display::<Reika>::new().expect("display");
         let options = Options {
             socket: Some(String::new()),
+            theme: Some(theme.into()),
+            theme_dir: Some(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/theme")),
             ..Default::default()
         };
         let mut state = Reika::new(display, event_loop.handle(), event_loop.get_signal(), &options);

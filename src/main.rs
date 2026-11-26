@@ -20,6 +20,7 @@ Options:
   --theme ID                 Theme ID (default: night)
   -c, --command CMD          Run CMD in the session once the compositor is ready; repeatable
   --screenshot SECONDS:PATH  Development: save the frame after SECONDS as PNG
+  --script FILE              Development: run a script of input and checks (see src/script.rs)
   -h, --help                 Show this help
 
 Environment:
@@ -33,6 +34,7 @@ struct Args {
     outputs: Vec<OutputSpec>,
     commands: Vec<String>,
     screenshot: Option<(Duration, std::path::PathBuf)>,
+    script: Option<std::path::PathBuf>,
     options: Options,
 }
 
@@ -42,6 +44,7 @@ fn parse_args() -> Result<Args, String> {
         outputs: Vec::new(),
         commands: Vec::new(),
         screenshot: None,
+        script: None,
         options: Options::default(),
     };
     let mut it = std::env::args().skip(1);
@@ -53,6 +56,7 @@ fn parse_args() -> Result<Args, String> {
             "--socket" => args.options.socket = Some(value()?),
             "--theme" => args.options.theme = Some(value()?),
             "-c" | "--command" => args.commands.push(value()?),
+            "--script" => args.script = Some(value()?.into()),
             "--screenshot" => {
                 let v = value()?;
                 let (secs, path) = v.split_once(':').ok_or("--screenshot needs SECONDS:PATH")?;
@@ -122,6 +126,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let socket = state.socket_name.clone().unwrap_or_default();
     tracing::info!(socket = ?socket, backend, theme = state.theme.id, "ready");
+    if let Some(path) = &args.script {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        reika_comp::script::run(&event_loop.handle(), reika_comp::script::parse(&text)?);
+    }
     if let Some((delay, path)) = args.screenshot.clone() {
         reika_comp::screenshot::schedule(&event_loop.handle(), delay, path);
     }

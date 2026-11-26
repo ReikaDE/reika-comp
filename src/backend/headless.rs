@@ -1,22 +1,29 @@
 // SPDX-FileCopyrightText: 2026 ReikaDE contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Headless backend for automated tests: virtual outputs rendered in memory
-//! with the Pixman renderer.
+//! Headless backend for automated tests: virtual outputs rendered offscreen
+//! with GLES on an EGL device. Mesa's software device is preferred, so tests
+//! give the same pixels on every machine and in CI; `REIKA_HEADLESS_GPU=1`
+//! picks a hardware device instead.
 
 use std::time::Duration;
 
 use smithay::{
-    backend::renderer::{Bind, damage::OutputDamageTracker, pixman::PixmanRenderer},
-    output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
-    reexports::{
-        calloop::{
-            LoopHandle,
-            timer::{TimeoutAction, Timer},
+    backend::{
+        allocator::Fourcc,
+        egl::{EGLContext, EGLDevice, EGLDisplay},
+        renderer::{
+            Bind, ExportMem, Offscreen, TextureMapping,
+            damage::OutputDamageTracker,
+            gles::{GlesRenderer, GlesTexture},
         },
-        pixman::{FormatCode, Image},
     },
-    utils::{Logical, Point, Transform},
+    output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
+    reexports::calloop::{
+        LoopHandle,
+        timer::{TimeoutAction, Timer},
+    },
+    utils::{Logical, Point, Rectangle, Transform},
 };
 
 use super::Backend;
@@ -88,12 +95,13 @@ impl std::str::FromStr for OutputSpec {
 struct HeadlessOutput {
     output: Output,
     damage_tracker: OutputDamageTracker,
-    image: Image<'static, 'static>,
+    target: GlesTexture,
+    size: (i32, i32),
     rendered: bool,
 }
 
 pub struct HeadlessBackend {
-    renderer: PixmanRenderer,
+    renderer: GlesRenderer,
     outputs: Vec<HeadlessOutput>,
 }
 
@@ -112,27 +120,58 @@ impl Snapshot {
 }
 
 impl HeadlessBackend {
-    pub fn snapshot(&self, name: &str) -> Option<Snapshot> {
-        let o = self.outputs.iter().find(|o| o.output.name() == name)?;
-        let (width, height) = (o.image.width(), o.image.height());
-        let stride = o.image.stride() / 4;
-        // Safety: the image owns `stride * height` pixels and is not written
-        // while this borrow of the backend lasts.
-        let data = unsafe { std::slice::from_raw_parts(o.image.data(), stride * height) };
-        let pixels = (0..height)
-            .flat_map(|y| data[y * stride..y * stride + width].iter().copied())
-            .collect();
+    pub fn renderer(&mut self) -> &mut GlesRenderer {
+        &mut self.renderer
+    }
+
+    pub fn snapshot(&mut self, name: &str) -> Option<Snapshot> {
+        let o = self.outputs.iter_mut().find(|o| o.output.name() == name)?;
+        let (w, h) = o.size;
+        let target = self.renderer.bind(&mut o.target).ok()?;
+        let mapping = self
+            .renderer
+            .copy_framebuffer(&target, Rectangle::from_size((w, h).into()), Fourcc::Abgr8888)
+            .ok()?;
+        drop(target);
+        let flipped = mapping.flipped();
+        let data = self.renderer.map_texture(&mapping).ok()?;
+        let (w, h) = (w as usize, h as usize);
+        let mut pixels = Vec::with_capacity(w * h);
+        for y in 0..h {
+            // GL textures are stored bottom row first.
+            let row = if flipped { y } else { h - 1 - y };
+            for px in data[row * w * 4..(row + 1) * w * 4].as_chunks::<4>().0 {
+                pixels.push(u32::from_be_bytes([px[3], px[0], px[1], px[2]]));
+            }
+        }
         Some(Snapshot {
-            width,
-            height,
+            width: w,
+            height: h,
             pixels,
         })
     }
 }
 
+/// A GLES renderer on an EGL device without any window system.
+fn renderer() -> Result<GlesRenderer, Box<dyn std::error::Error>> {
+    let devices: Vec<EGLDevice> = EGLDevice::enumerate()?.collect();
+    let want_gpu = std::env::var_os("REIKA_HEADLESS_GPU").is_some_and(|v| v == "1");
+    let device = devices
+        .iter()
+        .find(|d| d.is_software() != want_gpu)
+        .or_else(|| devices.first())
+        .ok_or("no EGL device")?
+        .clone();
+    tracing::info!(software = device.is_software(), "headless EGL device");
+    // Safety: the display and context live as long as the renderer.
+    let display = unsafe { EGLDisplay::new(device)? };
+    let context = EGLContext::new(&display)?;
+    Ok(unsafe { GlesRenderer::new(context)? })
+}
+
 /// Creates the outputs, placed left to right unless a position is given.
 pub fn init(state: &mut Reika, specs: &[OutputSpec]) -> Result<(), Box<dyn std::error::Error>> {
-    let renderer = PixmanRenderer::new()?;
+    let mut renderer = renderer()?;
     let mut outputs = Vec::new();
     let mut next_x = 0;
     for (i, spec) in specs.iter().enumerate() {
@@ -162,22 +201,19 @@ pub fn init(state: &mut Reika, specs: &[OutputSpec]) -> Result<(), Box<dyn std::
         state.space.map_output(&output, position);
         let logical_width = (spec.width as f64 / spec.scale).round() as i32;
         next_x = next_x.max(position.x + logical_width);
-        let image = Image::new(
-            FormatCode::A8R8G8B8,
-            spec.width as usize,
-            spec.height as usize,
-            true,
-        )
-        .map_err(|_| "allocating an output image")?;
-        let damage_tracker = OutputDamageTracker::from_output(&output);
+        let target: GlesTexture =
+            renderer.create_buffer(Fourcc::Abgr8888, (spec.width, spec.height).into())?;
+        let damage_tracker =
+            OutputDamageTracker::new((spec.width, spec.height), spec.scale, Transform::Normal);
         outputs.push(HeadlessOutput {
             output,
             damage_tracker,
-            image,
+            target,
+            size: (spec.width, spec.height),
             rendered: false,
         });
     }
-    state.backend = Backend::Headless(HeadlessBackend { renderer, outputs });
+    state.backend = Backend::Headless(Box::new(HeadlessBackend { renderer, outputs }));
     Ok(())
 }
 
@@ -196,7 +232,7 @@ pub fn render(state: &mut Reika) {
         let age = if o.rendered { 1 } else { 0 };
         let result = b
             .renderer
-            .bind(&mut o.image)
+            .bind(&mut o.target)
             .map_err(|e| format!("{e:?}"))
             .and_then(|mut fb| {
                 o.damage_tracker
@@ -214,8 +250,8 @@ pub fn render(state: &mut Reika) {
     }
     state.needs_redraw = false;
     if let Some(path) = state.screenshot.take() {
-        for (i, o) in b.outputs.iter().enumerate() {
-            let name = o.output.name();
+        let names: Vec<String> = b.outputs.iter().map(|o| o.output.name()).collect();
+        for (i, name) in names.into_iter().enumerate() {
             let Some(shot) = b.snapshot(&name) else { continue };
             // 0xAARRGGBB, premultiplied; outputs are opaque.
             let rgba: Vec<u8> = shot

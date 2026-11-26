@@ -4,10 +4,12 @@
 //! Reika DE's Wayland compositor.
 
 pub mod backend;
+pub mod decoration;
 pub mod input;
 pub mod logging;
 pub mod render;
 pub mod screenshot;
+pub mod script;
 pub mod shell;
 pub mod state;
 pub mod theme;
