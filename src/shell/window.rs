@@ -51,6 +51,23 @@ pub enum FramePart {
     Edge(xdg_toplevel::ResizeEdge),
 }
 
+/// The cursor over a frame part.
+pub fn frame_cursor(part: FramePart) -> smithay::input::pointer::CursorIcon {
+    use smithay::input::pointer::CursorIcon as C;
+    use xdg_toplevel::ResizeEdge as E;
+    match part {
+        FramePart::Edge(E::Top) => C::NResize,
+        FramePart::Edge(E::Bottom) => C::SResize,
+        FramePart::Edge(E::Left) => C::WResize,
+        FramePart::Edge(E::Right) => C::EResize,
+        FramePart::Edge(E::TopLeft) => C::NwResize,
+        FramePart::Edge(E::TopRight) => C::NeResize,
+        FramePart::Edge(E::BottomLeft) => C::SwResize,
+        FramePart::Edge(E::BottomRight) => C::SeResize,
+        _ => C::Default,
+    }
+}
+
 /// Geometry saved before maximize or fullscreen: frame location and client size.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Restore {
@@ -74,6 +91,8 @@ pub struct WindowData {
     /// Frame location when minimized, so restore puts it back there.
     pub minimized_at: Option<Point<i32, Logical>>,
     pub resize: Option<Resize>,
+    /// Asked for activation without a valid token (shown by the taskbar, Phase 2).
+    pub urgent: bool,
     /// Frame part under the pointer, for hover colors.
     pub hover: Option<FramePart>,
     /// Theme values the frame is drawn with.

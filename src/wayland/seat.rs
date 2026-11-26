@@ -39,6 +39,7 @@ impl SeatHandler for Reika {
         let client = focused.and_then(|s| dh.get_client(s.id()).ok());
         set_data_device_focus(dh, seat, client.clone());
         set_primary_focus(dh, seat, client);
+        self.dismiss_popups_on_focus(focused);
     }
 }
 

@@ -174,6 +174,7 @@ impl PointerGrab<Reika> for MoveGrab {
     }
 
     fn unset(&mut self, data: &mut Reika) {
+        data.grab_cursor = None;
         tracing::debug!(window = data.describe_window(&self.window), "move ended");
     }
 
@@ -235,7 +236,8 @@ impl PointerGrab<Reika> for ResizeGrab {
         release_when_idle(self, data, handle, event);
     }
 
-    fn unset(&mut self, _data: &mut Reika) {
+    fn unset(&mut self, data: &mut Reika) {
+        data.grab_cursor = None;
         if !self.window.alive() {
             return;
         }

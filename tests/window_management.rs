@@ -335,6 +335,7 @@ fn frame_and_client_pixels() {
     let mut f = Fixture::new(&["1920x1080"]);
     let mut c = f.client();
     let w = mapped_window(&mut f, &mut c);
+    f.move_pointer(1900.0, 1070.0); // keep the cursor out of the checked pixels
     f.render();
     let loc = f.frame_location(&w).unwrap();
     let title = f.state.theme.titlebar_height as usize;

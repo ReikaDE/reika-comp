@@ -25,7 +25,6 @@ pub struct WinitBackend {
     graphics: WinitGraphicsBackend<GlesRenderer>,
     output: Output,
     damage_tracker: OutputDamageTracker,
-    host_cursor_visible: bool,
 }
 
 impl WinitBackend {
@@ -69,6 +68,8 @@ pub fn init(
         Some((0, 0).into()),
     );
     output.set_preferred(mode);
+    // The compositor draws the cursor itself.
+    graphics.window().set_cursor_visible(false);
     state.space.map_output(&output, (0, 0));
 
     // linux-dmabuf with feedback for the render node, when there is one.
@@ -98,7 +99,6 @@ pub fn init(
         graphics,
         output,
         damage_tracker,
-        host_cursor_visible: true,
     }));
 
     event_loop
@@ -175,16 +175,6 @@ fn redraw(state: &mut Reika) {
     let Backend::Winit(mut b) = std::mem::replace(&mut state.backend, Backend::None) else {
         return;
     };
-
-    // The host draws the cursor unless a client set a cursor surface.
-    let host_cursor = !matches!(
-        state.cursor_status,
-        smithay::input::pointer::CursorImageStatus::Surface(_)
-    );
-    if host_cursor != b.host_cursor_visible {
-        b.graphics.window().set_cursor_visible(host_cursor);
-        b.host_cursor_visible = host_cursor;
-    }
 
     let size = b.graphics.window_size();
     let elements = render::output_elements(state, b.graphics.renderer(), &b.output);

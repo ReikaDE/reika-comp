@@ -6,7 +6,7 @@ Smithay (the `ReikaDE/smithay` fork at the revision pinned in
 
 ## Status
 
-Phase 1, milestone 1 (nested window manager):
+Phase 1, milestones 1 (nested window manager) and 2 (clients, in progress):
 
 - winit (nested) and headless backends; KMS comes later in Phase 1
 - `xdg-shell` toplevels and popups; placement, focus and activation,
@@ -17,6 +17,16 @@ Phase 1, milestone 1 (nested window manager):
   with the title in the theme's UI font and line-icon controls
 - `wl_shm`, `linux-dmabuf` (nested), viewporter, fractional scale,
   clipboard, primary selection, drag and drop
+- `wlr-layer-shell`: exclusive zones shrink the usable area, `on_demand` and
+  `exclusive` keyboard interactivity, popups kept on their output and closed
+  by a press outside them; fullscreen windows cover panels but not overlays
+- `xdg_popup` grabs
+- cursors: `cursor-shape-v1`, XCursor themes, resize cursors over frames, and
+  a built-in arrow when no theme is installed; the compositor draws the
+  cursor in every backend
+- `xdg-activation`: focus moves only with a token made from a recent user
+  input; other requests mark the window as wanting attention
+- XWayland comes next
 
 ## Building
 
@@ -46,7 +56,8 @@ cargo run -- -c alacritty
 | `--screenshot SECONDS:PATH` | Save the frame after SECONDS as PNG (development) |
 | `--script FILE` | Drive input and log window geometry (development; commands in `src/script.rs`) |
 
-Environment: `REIKA_SCALE` (nested output scale), `REIKA_XKB_LAYOUT` and
+Environment: `XCURSOR_THEME` and `XCURSOR_SIZE` (also passed to started
+programs), `REIKA_SCALE` (nested output scale), `REIKA_XKB_LAYOUT` and
 `REIKA_XKB_MODEL` (for example `jp` and `jp106`), `REIKA_THEME_DIR`,
 `REIKA_HEADLESS_GPU=1` (headless on a hardware EGL device instead of Mesa's
 software one), `RUST_LOG`.

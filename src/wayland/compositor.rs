@@ -50,6 +50,7 @@ impl CompositorHandler for Reika {
             }
         }
 
+        self.layer_committed(surface);
         self.popups.commit(surface);
         if let Some(PopupKind::Xdg(popup)) = self.popups.find_popup(surface)
             && !popup.is_initial_configure_sent()

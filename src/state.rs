@@ -65,6 +65,9 @@ pub struct Reika {
     // Seat.
     pub seat: Seat<Reika>,
     pub cursor_status: CursorImageStatus,
+    /// Cursor shown during a compositor move or resize.
+    pub grab_cursor: Option<smithay::input::pointer::CursorIcon>,
+    pub cursors: std::cell::RefCell<crate::cursor::Cursors>,
     pub dnd_icon: Option<WlSurface>,
 
     // Protocol state.
@@ -78,6 +81,10 @@ pub struct Reika {
     pub seat_state: SeatState<Reika>,
     pub data_device_state: DataDeviceState,
     pub primary_selection_state: PrimarySelectionState,
+    pub layer_shell_state: smithay::wayland::shell::wlr_layer::WlrLayerShellState,
+    pub xdg_activation_state: smithay::wayland::xdg_activation::XdgActivationState,
+    /// Serial of the latest pointer button press, for activation tokens.
+    pub last_button_serial: Option<smithay::utils::Serial>,
 
     /// Set when something on screen changed; the backend renders on the next round.
     pub needs_redraw: bool,
@@ -91,6 +98,11 @@ pub struct Options {
     /// Socket name; `None` picks the first free `wayland-N`. Tests pass `Some("")` for no socket.
     pub socket: Option<String>,
     pub theme: Option<String>,
+    /// Cursor theme and size (default: `XCURSOR_THEME`, `XCURSOR_SIZE`, then `default` and 24).
+    pub cursor_theme: Option<String>,
+    pub cursor_size: Option<u32>,
+    /// The only directory searched for cursor themes (tests).
+    pub cursor_path: Option<std::path::PathBuf>,
     /// Directory to load the theme from instead of the search path (tests).
     pub theme_dir: Option<std::path::PathBuf>,
     pub xkb_layout: String,
@@ -119,6 +131,10 @@ impl Reika {
         let primary_selection_state = PrimarySelectionState::new::<Self>(&dh);
         smithay::wayland::viewporter::ViewporterState::new::<Self>(&dh);
         smithay::wayland::fractional_scale::FractionalScaleManagerState::new::<Self>(&dh);
+        smithay::wayland::cursor_shape::CursorShapeManagerState::new::<Self>(&dh);
+
+        let layer_shell_state = smithay::wayland::shell::wlr_layer::WlrLayerShellState::new::<Self>(&dh);
+        let xdg_activation_state = smithay::wayland::xdg_activation::XdgActivationState::new::<Self>(&dh);
 
         let mut seat_state = SeatState::new();
         let mut seat = seat_state.new_wl_seat(&dh, "seat0");
@@ -185,6 +201,12 @@ impl Reika {
             last_title_press: None,
             seat,
             cursor_status: CursorImageStatus::default_named(),
+            grab_cursor: None,
+            cursors: std::cell::RefCell::new(crate::cursor::Cursors::new(
+                options.cursor_theme.clone(),
+                options.cursor_size,
+                options.cursor_path.clone(),
+            )),
             dnd_icon: None,
             compositor_state,
             xdg_shell_state,
@@ -196,6 +218,9 @@ impl Reika {
             seat_state,
             data_device_state,
             primary_selection_state,
+            layer_shell_state,
+            xdg_activation_state,
+            last_button_serial: None,
             needs_redraw: true,
             screenshot: None,
         }
@@ -222,6 +247,15 @@ impl Reika {
     pub fn after_round(&mut self) {
         self.space.refresh();
         self.popups.cleanup();
+        // Layer surfaces that died without a destroy request leave the map
+        // (and give back their exclusive zone).
+        for output in self.outputs() {
+            let before = smithay::desktop::layer_map_for_output(&output).non_exclusive_zone();
+            smithay::desktop::layer_map_for_output(&output).cleanup();
+            if smithay::desktop::layer_map_for_output(&output).non_exclusive_zone() != before {
+                self.usable_area_changed(&output);
+            }
+        }
         self.unmapped.retain(|w| w.alive());
         self.minimized.retain(|w| w.alive());
         self.focus_order.retain(|w| w.alive());

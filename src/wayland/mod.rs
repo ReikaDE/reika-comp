@@ -3,8 +3,10 @@
 
 //! Protocol handlers.
 
+mod activation;
 mod compositor;
 mod decoration;
+mod layer;
 mod seat;
 mod xdg_shell;
 
@@ -26,6 +28,11 @@ impl OutputHandler for Reika {}
 impl FractionalScaleHandler for Reika {}
 
 impl smithay::wayland::pointer_constraints::PointerConstraintsHandler for Reika {}
+
+// cursor-shape-v1 also covers tablet tools; tablets arrive with the KMS backend.
+impl smithay::input::tablet::TabletSeatHandler for Reika {
+    type ToolFocus = smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+}
 
 impl DmabufHandler for Reika {
     fn dmabuf_state(&mut self) -> &mut DmabufState {

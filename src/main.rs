@@ -134,7 +134,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         reika_comp::screenshot::schedule(&event_loop.handle(), delay, path);
     }
     for command in &args.commands {
-        spawn(command, &socket);
+        let cursors = state.cursors.borrow();
+        spawn(command, &socket, &cursors.theme, cursors.size);
     }
 
     event_loop.run(Some(Duration::from_secs(1)), &mut state, Reika::after_round)?;
@@ -143,11 +144,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// Starts a program in the session, connected to this compositor.
-fn spawn(command: &str, socket: &std::ffi::OsStr) {
+/// Programs get the cursor theme and size: on a console login nothing else
+/// sets them (previous attempt: wrong cursor theme in started programs).
+fn spawn(command: &str, socket: &std::ffi::OsStr, cursor_theme: &str, cursor_size: u32) {
     let child = Command::new("/bin/sh")
         .arg("-c")
         .arg(command)
         .env("WAYLAND_DISPLAY", socket)
+        .env("XCURSOR_THEME", cursor_theme)
+        .env("XCURSOR_SIZE", cursor_size.to_string())
         .env_remove("WAYLAND_SOCKET")
         .env("XDG_SESSION_TYPE", "wayland")
         .spawn();

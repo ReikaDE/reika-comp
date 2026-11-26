@@ -13,6 +13,7 @@
 //! - placement assumes a frame until the client says otherwise.
 
 pub mod grabs;
+mod stack;
 mod window;
 
 use smithay::{
@@ -24,8 +25,10 @@ use smithay::{
     wayland::seat::WaylandFocus,
 };
 
+pub use stack::{Hit, Slot};
 pub use window::{
-    BORDER, FramePart, ReikaWindow, Resize, Restore, WindowData, WindowRenderElement, frame_extra,
+    BORDER, FramePart, ReikaWindow, Resize, Restore, WindowData, WindowRenderElement, frame_cursor,
+    frame_extra,
 };
 
 use crate::state::Reika;
@@ -157,8 +160,8 @@ impl Reika {
                 self.focus_order.push(window.clone());
             }
         }
-        let keyboard = self.seat.get_keyboard().expect("keyboard");
-        keyboard.set_focus(self, window.map(|w| w.wl_surface().clone()), serial);
+        let _ = serial;
+        self.set_keyboard_focus(window.map(|w| w.wl_surface().clone()));
         self.needs_redraw = true;
     }
 
@@ -361,6 +364,7 @@ impl Reika {
         let Some(initial) = self.space.element_location(window) else {
             return;
         };
+        self.grab_cursor = Some(smithay::input::pointer::CursorIcon::Move);
         let grab = grabs::MoveGrab {
             start,
             window: window.clone(),
@@ -395,6 +399,7 @@ impl Reika {
             s.states.set(xdg_toplevel::State::Resizing);
         });
         window.toplevel().send_pending_configure();
+        self.grab_cursor = Some(frame_cursor(FramePart::Edge(edges)));
         let grab = grabs::ResizeGrab {
             start,
             window: window.clone(),

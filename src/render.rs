@@ -8,28 +8,49 @@ use std::time::Duration;
 use smithay::{
     backend::renderer::{
         element::{
-            Kind,
+            AsRenderElements, Kind,
             surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
+            texture::TextureRenderElement,
         },
-        gles::GlesRenderer,
+        gles::{GlesRenderer, GlesTexture},
     },
-    desktop::{
-        space::{SpaceRenderElements, space_render_elements},
-        utils::send_frames_surface_tree,
-    },
+    desktop::{layer_map_for_output, utils::send_frames_surface_tree},
     input::pointer::{CursorImageStatus, CursorImageSurfaceData},
     output::Output,
     render_elements,
-    utils::{Logical, Point},
+    utils::{Logical, Point, Scale},
     wayland::compositor::with_states,
 };
 
-use crate::{shell::WindowRenderElement, state::Reika};
+use crate::{
+    shell::{Slot, WindowRenderElement},
+    state::Reika,
+};
 
 render_elements! {
     pub OutputRenderElement<=GlesRenderer>;
-    Space = SpaceRenderElements<GlesRenderer, WindowRenderElement>,
+    Window = WindowRenderElement,
+    Cursor = TextureRenderElement<GlesTexture>,
     Surface = WaylandSurfaceRenderElement<GlesRenderer>,
+}
+
+impl Reika {
+    /// The cursor to show: the compositor's own over frames, during moves
+    /// and resizes, and over nothing; otherwise the client's.
+    pub fn effective_cursor(&self) -> CursorImageStatus {
+        use smithay::input::pointer::CursorIcon;
+        if let Some(icon) = self.grab_cursor {
+            return CursorImageStatus::Named(icon);
+        }
+        if let Some((_, part)) = &self.frame_hover {
+            return CursorImageStatus::Named(crate::shell::frame_cursor(*part));
+        }
+        let pointer = self.seat.get_pointer().expect("pointer").current_location();
+        if self.hit(pointer).is_none() {
+            return CursorImageStatus::Named(CursorIcon::Default);
+        }
+        self.cursor_status.clone()
+    }
 }
 
 /// Background behind every window until the shell draws a wallpaper.
@@ -60,20 +81,53 @@ pub fn output_elements(
                     .map(OutputRenderElement::Surface),
             );
         }
-        if let CursorImageStatus::Surface(surface) = &state.cursor_status {
-            let hotspot = cursor_hotspot(surface);
-            let loc = (local - hotspot.to_f64()).to_physical(scale).to_i32_round();
-            elements.extend(
-                render_elements_from_surface_tree(renderer, surface, loc, scale, 1.0, Kind::Cursor)
-                    .into_iter()
-                    .map(OutputRenderElement::Surface),
-            );
+        match state.effective_cursor() {
+            CursorImageStatus::Surface(surface) => {
+                let hotspot = cursor_hotspot(&surface);
+                let loc = (local - hotspot.to_f64()).to_physical(scale).to_i32_round();
+                elements.extend(
+                    render_elements_from_surface_tree(renderer, &surface, loc, scale, 1.0, Kind::Cursor)
+                        .into_iter()
+                        .map(OutputRenderElement::Surface),
+                );
+            }
+            CursorImageStatus::Named(icon) => {
+                let at = local.to_physical(scale);
+                if let Some(element) = state.cursors.borrow_mut().element(renderer, icon, at, scale) {
+                    elements.push(OutputRenderElement::Cursor(element));
+                }
+            }
+            CursorImageStatus::Hidden => {}
         }
     }
 
-    match space_render_elements(renderer, [&state.space], output, 1.0) {
-        Ok(space) => elements.extend(space.into_iter().map(OutputRenderElement::Space)),
-        Err(e) => tracing::warn!(output = output.name(), "no mode: {e:?}"),
+    // Layers and windows in the stacking order (`shell::stack`).
+    for slot in state.stacking(output) {
+        match slot {
+            Slot::Windows => elements.extend(
+                state
+                    .space
+                    .render_elements_for_region(renderer, &output_geo, scale, 1.0)
+                    .into_iter()
+                    .map(OutputRenderElement::Window),
+            ),
+            Slot::Layer(layer) => {
+                let map = layer_map_for_output(output);
+                for surface in map.layers_on(layer).rev() {
+                    let Some(geo) = map.layer_geometry(surface) else {
+                        continue;
+                    };
+                    let loc = geo.loc.to_physical_precise_round(scale);
+                    elements.extend(
+                        AsRenderElements::<GlesRenderer>::render_elements::<
+                            WaylandSurfaceRenderElement<GlesRenderer>,
+                        >(surface, renderer, loc, Scale::from(scale), 1.0)
+                        .into_iter()
+                        .map(OutputRenderElement::Surface),
+                    );
+                }
+            }
+        }
     }
     elements
 }
@@ -100,6 +154,11 @@ pub fn send_frames(state: &Reika, output: &Output) {
         window
             .0
             .send_frame(output, time, throttle, |_, _| Some(output.clone()));
+    }
+    // Layer surfaces and their popups (a panel that gets no frame callbacks
+    // draws once and stops).
+    for layer in layer_map_for_output(output).layers() {
+        layer.send_frame(output, time, throttle, |_, _| Some(output.clone()));
     }
     let on_output = state.space.output_geometry(output).is_some_and(|g| {
         g.to_f64()

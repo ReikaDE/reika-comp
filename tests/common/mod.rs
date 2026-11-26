@@ -34,10 +34,15 @@ use wayland_client::{
         wl_shm, wl_shm_pool, wl_surface,
     },
 };
+use wayland_protocols::wp::cursor_shape::v1::client::{
+    wp_cursor_shape_device_v1, wp_cursor_shape_manager_v1,
+};
+use wayland_protocols::xdg::activation::v1::client::{xdg_activation_token_v1, xdg_activation_v1};
 use wayland_protocols::xdg::{
     decoration::zv1::client::{zxdg_decoration_manager_v1, zxdg_toplevel_decoration_v1},
     shell::client::{xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base},
 };
+use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
 
 pub const BTN_LEFT: u32 = 0x110;
 /// Evdev codes plus 8 (xkb keycodes).
@@ -56,13 +61,27 @@ impl Fixture {
 
     /// A fixture with a theme from `tests/data/theme`.
     pub fn with_theme(outputs: &[&str], theme: &str) -> Fixture {
+        Self::with_options(
+            outputs,
+            Options {
+                theme: Some(theme.into()),
+                ..Default::default()
+            },
+        )
+    }
+
+    /// A fixture with options; no socket, and themes from `tests/data/theme`.
+    pub fn with_options(outputs: &[&str], options: Options) -> Fixture {
         let event_loop = EventLoop::<Reika>::try_new().expect("event loop");
         let display = Display::<Reika>::new().expect("display");
+        // No cursor themes: the built-in arrow, the same on every machine.
+        let no_cursors = std::env::temp_dir().join("reika-test-no-cursors");
         let options = Options {
             socket: Some(String::new()),
-            theme: Some(theme.into()),
+            cursor_path: options.cursor_path.or(Some(no_cursors)),
+            theme: options.theme.or(Some("night".into())),
             theme_dir: Some(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/theme")),
-            ..Default::default()
+            ..options
         };
         let mut state = Reika::new(display, event_loop.handle(), event_loop.get_signal(), &options);
         let specs: Vec<OutputSpec> = outputs.iter().map(|s| s.parse().expect("output spec")).collect();
@@ -110,6 +129,12 @@ impl Fixture {
         state.seat = Some(registry.bind(n, v, &qh, ()));
         let (n, v) = bind("zxdg_decoration_manager_v1", 1);
         state.decoration = Some(registry.bind(n, v, &qh, ()));
+        let (n, v) = bind("zwlr_layer_shell_v1", 4);
+        state.layer_shell = Some(registry.bind(n, v, &qh, ()));
+        let (n, v) = bind("xdg_activation_v1", 1);
+        state.activation = Some(registry.bind(n, v, &qh, ()));
+        let (n, v) = bind("wp_cursor_shape_manager_v1", 1);
+        state.cursor_shape = Some(registry.bind(n, v, &qh, ()));
         state.outputs = globals
             .iter()
             .filter(|g| g.1 == "wl_output")
@@ -234,6 +259,19 @@ pub struct TestWindow {
     pub index: usize,
 }
 
+pub struct TestLayer {
+    pub surface: wl_surface::WlSurface,
+    pub layer_surface: zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+    pub index: usize,
+}
+
+#[derive(Default)]
+pub struct LayerEvents {
+    pub serial: Option<u32>,
+    pub size: (u32, u32),
+    pub closed: bool,
+}
+
 pub struct TestPopup {
     pub surface: wl_surface::WlSurface,
     pub xdg_surface: xdg_surface::XdgSurface,
@@ -259,6 +297,16 @@ pub struct ClientState {
     pub popup_serial: Option<u32>,
     /// Advertised globals: name, interface, version.
     pub globals: Vec<(u32, String, u32)>,
+    pub layer_shell: Option<zwlr_layer_shell_v1::ZwlrLayerShellV1>,
+    pub activation: Option<xdg_activation_v1::XdgActivationV1>,
+    pub cursor_shape: Option<wp_cursor_shape_manager_v1::WpCursorShapeManagerV1>,
+    pub layers: Vec<LayerEvents>,
+    /// Popups closed by the compositor (`popup_done`), by protocol id.
+    pub popups_done: Vec<u32>,
+    /// Last popup configure: x, y, width, height.
+    pub popup_geometry: Option<(i32, i32, i32, i32)>,
+    /// Activation tokens received.
+    pub tokens: Vec<String>,
 }
 
 // Option-wrapped globals keep `Default`; these accessors unwrap them.
@@ -366,6 +414,87 @@ impl TestClient {
             popup,
             size: (w, h),
         }
+    }
+
+    /// A layer surface with a size, anchors, exclusive zone, and keyboard
+    /// interactivity; makes the initial commit.
+    pub fn layer(
+        &mut self,
+        layer: zwlr_layer_shell_v1::Layer,
+        anchor: zwlr_layer_surface_v1::Anchor,
+        size: (u32, u32),
+        zone: i32,
+        keyboard: zwlr_layer_surface_v1::KeyboardInteractivity,
+    ) -> TestLayer {
+        let index = self.state.layers.len();
+        self.state.layers.push(LayerEvents::default());
+        let surface = self.state.compositor().create_surface(&self.qh, ());
+        let shell = self.state.layer_shell.clone().expect("layer shell");
+        let layer_surface = shell.get_layer_surface(&surface, None, layer, "test".into(), &self.qh, index);
+        layer_surface.set_size(size.0, size.1);
+        layer_surface.set_anchor(anchor);
+        layer_surface.set_exclusive_zone(zone);
+        layer_surface.set_keyboard_interactivity(keyboard);
+        surface.commit();
+        TestLayer {
+            surface,
+            layer_surface,
+            index,
+        }
+    }
+
+    /// Acks the layer's configure and draws a buffer of the configured size.
+    pub fn draw_layer(&mut self, layer: &TestLayer, color: u32) {
+        let events = &self.state.layers[layer.index];
+        let serial = events.serial.expect("layer configure");
+        let (w, h) = events.size;
+        layer.layer_surface.ack_configure(serial);
+        let buffer = self.buffer((w as i32, h as i32), color);
+        layer.surface.attach(Some(&buffer), 0, 0);
+        layer.surface.commit();
+    }
+
+    /// A popup of a layer surface (through `get_popup`) at an anchor point.
+    pub fn layer_popup(
+        &mut self,
+        parent: &TestLayer,
+        (x, y): (i32, i32),
+        (w, h): (i32, i32),
+        flip: bool,
+    ) -> TestPopup {
+        let surface = self.state.compositor().create_surface(&self.qh, ());
+        let xdg_surface = self
+            .state
+            .wm_base()
+            .get_xdg_surface(&surface, &self.qh, usize::MAX);
+        let positioner = self.state.wm_base().create_positioner(&self.qh, ());
+        positioner.set_size(w, h);
+        positioner.set_anchor_rect(x, y, 1, 1);
+        positioner.set_anchor(xdg_positioner::Anchor::BottomLeft);
+        positioner.set_gravity(xdg_positioner::Gravity::BottomRight);
+        if flip {
+            positioner.set_constraint_adjustment(xdg_positioner::ConstraintAdjustment::FlipY);
+        }
+        let popup = xdg_surface.get_popup(None, &positioner, &self.qh, ());
+        parent.layer_surface.get_popup(&popup);
+        surface.commit();
+        TestPopup {
+            surface,
+            xdg_surface,
+            popup,
+            size: (w, h),
+        }
+    }
+
+    /// Asks for an activation token, made with `serial` (or none).
+    pub fn request_token(&mut self, serial: Option<u32>, surface: &wl_surface::WlSurface) {
+        let activation = self.state.activation.clone().expect("activation");
+        let token = activation.get_activation_token(&self.qh, ());
+        if let Some(serial) = serial {
+            token.set_serial(serial, self.state.seat.as_ref().expect("seat"));
+        }
+        token.set_surface(surface);
+        token.commit();
     }
 
     /// Acks a popup's configure and gives it a buffer.
@@ -575,5 +704,68 @@ wayland_client::delegate_noop!(ClientState: ignore wl_buffer::WlBuffer);
 wayland_client::delegate_noop!(ClientState: ignore wl_seat::WlSeat);
 wayland_client::delegate_noop!(ClientState: ignore wl_output::WlOutput);
 wayland_client::delegate_noop!(ClientState: ignore xdg_positioner::XdgPositioner);
-wayland_client::delegate_noop!(ClientState: ignore xdg_popup::XdgPopup);
+wayland_client::delegate_noop!(ClientState: ignore zwlr_layer_shell_v1::ZwlrLayerShellV1);
+wayland_client::delegate_noop!(ClientState: ignore xdg_activation_v1::XdgActivationV1);
+wayland_client::delegate_noop!(ClientState: ignore wp_cursor_shape_manager_v1::WpCursorShapeManagerV1);
+wayland_client::delegate_noop!(ClientState: ignore wp_cursor_shape_device_v1::WpCursorShapeDeviceV1);
+
+impl Dispatch<xdg_popup::XdgPopup, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        popup: &xdg_popup::XdgPopup,
+        event: xdg_popup::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use wayland_client::Proxy;
+        match event {
+            xdg_popup::Event::PopupDone => state.popups_done.push(popup.id().protocol_id()),
+            xdg_popup::Event::Configure { x, y, width, height } => {
+                state.popup_geometry = Some((x, y, width, height))
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, usize> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+        event: zwlr_layer_surface_v1::Event,
+        index: &usize,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let l = &mut state.layers[*index];
+        match event {
+            zwlr_layer_surface_v1::Event::Configure {
+                serial,
+                width,
+                height,
+            } => {
+                l.serial = Some(serial);
+                l.size = (width, height);
+            }
+            zwlr_layer_surface_v1::Event::Closed => l.closed = true,
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<xdg_activation_token_v1::XdgActivationTokenV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &xdg_activation_token_v1::XdgActivationTokenV1,
+        event: xdg_activation_token_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_activation_token_v1::Event::Done { token } = event {
+            state.tokens.push(token);
+        }
+    }
+}
 wayland_client::delegate_noop!(ClientState: ignore zxdg_decoration_manager_v1::ZxdgDecorationManagerV1);

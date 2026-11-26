@@ -291,6 +291,19 @@ impl Reika {
                         "script: window"
                     );
                 }
+                let focus = self.keyboard_focus();
+                let focus = match &focus {
+                    None => "nothing".to_string(),
+                    Some(s) => self
+                        .find_window(s)
+                        .map(|w| format!("window {:?}", w.title()))
+                        .or_else(|| {
+                            self.layer_for_surface(s)
+                                .map(|(_, l)| format!("layer {}", l.namespace()))
+                        })
+                        .unwrap_or_else(|| "another surface".into()),
+                };
+                tracing::info!(focus, "script: keyboard focus");
                 for window in &self.minimized {
                     tracing::info!(title = window.title(), "script: minimized window");
                 }

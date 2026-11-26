@@ -17,7 +17,7 @@ use smithay::{
 };
 
 use crate::{
-    shell::{FramePart, ReikaWindow},
+    shell::{FramePart, Hit, ReikaWindow},
     state::Reika,
 };
 
@@ -149,17 +149,16 @@ impl Reika {
             },
         );
         pointer.frame(self);
-        if self.cursor_status != smithay::input::pointer::CursorImageStatus::default_named()
-            || self.dnd_icon.is_some()
-        {
-            self.needs_redraw = true;
-        }
+        // The compositor draws the cursor in every backend.
+        self.needs_redraw = true;
     }
 
     /// The client surface under a point, or the frame part of a window there.
     fn pointer_target(&self, pos: Point<f64, Logical>) -> PointerTarget {
-        let Some((window, origin)) = self.window_under(pos) else {
-            return (None, None);
+        let (window, origin) = match self.hit(pos) {
+            None => return (None, None),
+            Some(Hit::Layer { surface, .. }) => return (surface, None),
+            Some(Hit::Window { window, origin }) => (window, origin),
         };
         let local = pos - origin.to_f64();
         if let Some(part) = window.frame_part(local) {
@@ -191,12 +190,24 @@ impl Reika {
         let pointer = self.seat.get_pointer().expect("pointer");
         let pos = pointer.current_location();
 
+        if state == ButtonState::Pressed {
+            self.last_button_serial = Some(serial);
+            self.dismiss_popups_outside(pos);
+        }
         if state == ButtonState::Pressed && !pointer.is_grabbed() {
-            match self.window_under(pos) {
-                Some((window, _)) => {
+            match self.hit(pos) {
+                Some(Hit::Window { window, .. }) => {
                     self.raise(&window);
                     if !window.is_activated() || !self.wl_focus_is(&window) {
                         self.focus_window(Some(&window), serial);
+                    }
+                }
+                Some(Hit::Layer { layer, .. }) => {
+                    // A panel that takes the keyboard gets it on a click;
+                    // one that never does leaves focus alone. Never raises windows.
+                    use smithay::wayland::shell::wlr_layer::KeyboardInteractivity;
+                    if layer.cached_state().keyboard_interactivity != KeyboardInteractivity::None {
+                        self.set_keyboard_focus(Some(layer.wl_surface().clone()));
                     }
                 }
                 None => self.focus_window(None, serial),
