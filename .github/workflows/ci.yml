@@ -1,0 +1,14 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  rust:
+    uses: ReikaDE/reika-epoch/.github/workflows/rust.yml@main
+    with:
+      # Smithay's Pixman renderer (headless backend and tests).
+      system-packages: pixman
+  reuse:
+    uses: ReikaDE/reika-epoch/.github/workflows/reuse.yml@main

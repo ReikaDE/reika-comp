@@ -1,0 +1,572 @@
+// SPDX-FileCopyrightText: 2026 ReikaDE contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Headless test fixture: the compositor and scripted Wayland clients in one
+//! thread, connected through socket pairs, so every step is deterministic.
+
+#![allow(dead_code)]
+
+use std::{
+    io::Write,
+    os::{fd::AsFd, unix::net::UnixStream},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU32, Ordering},
+    },
+    time::Duration,
+};
+
+use reika_comp::{
+    Options, Reika,
+    backend::headless::{self, OutputSpec},
+    shell::ReikaWindow,
+    state::ClientState as ServerClientState,
+};
+use smithay::{
+    backend::input::{ButtonState, InputTime, KeyState, Keycode},
+    reexports::{calloop::EventLoop, wayland_server::Display},
+    utils::{Logical, Point},
+};
+use wayland_client::{
+    Connection, Dispatch, EventQueue, QueueHandle, WEnum,
+    protocol::{
+        wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_registry, wl_seat,
+        wl_shm, wl_shm_pool, wl_surface,
+    },
+};
+use wayland_protocols::xdg::{
+    decoration::zv1::client::{zxdg_decoration_manager_v1, zxdg_toplevel_decoration_v1},
+    shell::client::{xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base},
+};
+
+pub const BTN_LEFT: u32 = 0x110;
+/// Evdev codes plus 8 (xkb keycodes).
+pub const KEY_LEFTALT: u32 = 56 + 8;
+pub const KEY_TAB: u32 = 15 + 8;
+
+pub struct Fixture {
+    pub event_loop: EventLoop<'static, Reika>,
+    pub state: Reika,
+}
+
+impl Fixture {
+    pub fn new(outputs: &[&str]) -> Fixture {
+        let event_loop = EventLoop::<Reika>::try_new().expect("event loop");
+        let display = Display::<Reika>::new().expect("display");
+        let options = Options {
+            socket: Some(String::new()),
+            ..Default::default()
+        };
+        let mut state = Reika::new(display, event_loop.handle(), event_loop.get_signal(), &options);
+        let specs: Vec<OutputSpec> = outputs.iter().map(|s| s.parse().expect("output spec")).collect();
+        headless::init(&mut state, &specs).expect("headless backend");
+        Fixture { event_loop, state }
+    }
+
+    pub fn client(&mut self) -> TestClient {
+        let (server, client) = UnixStream::pair().expect("socket pair");
+        self.state
+            .display_handle
+            .insert_client(server, Arc::new(ServerClientState::default()))
+            .expect("insert client");
+        client.set_nonblocking(true).expect("non-blocking client socket");
+        let conn = Connection::from_socket(client).expect("client connection");
+        let queue = conn.new_event_queue::<ClientState>();
+        let qh = queue.handle();
+        let registry = conn.display().get_registry(&qh, ());
+        let mut client = TestClient {
+            conn,
+            queue,
+            qh,
+            state: ClientState::default(),
+        };
+        self.roundtrip(&mut client);
+
+        let qh = client.qh.clone();
+        let globals = std::mem::take(&mut client.state.globals);
+        let bind = |interface: &str, version: u32| {
+            let (name, available) = globals
+                .iter()
+                .find(|g| g.1 == interface)
+                .map(|g| (g.0, g.2))
+                .unwrap_or_else(|| panic!("no {interface}"));
+            (name, version.min(available))
+        };
+        let state = &mut client.state;
+        let (n, v) = bind("wl_compositor", 6);
+        state.compositor = Some(registry.bind(n, v, &qh, ()));
+        let (n, v) = bind("xdg_wm_base", 6);
+        state.wm_base = Some(registry.bind(n, v, &qh, ()));
+        let (n, v) = bind("wl_shm", 1);
+        state.shm = Some(registry.bind(n, v, &qh, ()));
+        let (n, v) = bind("wl_seat", 9);
+        state.seat = Some(registry.bind(n, v, &qh, ()));
+        let (n, v) = bind("zxdg_decoration_manager_v1", 1);
+        state.decoration = Some(registry.bind(n, v, &qh, ()));
+        state.outputs = globals
+            .iter()
+            .filter(|g| g.1 == "wl_output")
+            .map(|g| registry.bind(g.0, 4.min(g.2), &qh, ()))
+            .collect();
+        let seat = client.state.seat.clone().expect("seat");
+        client.state.keyboard = Some(seat.get_keyboard(&client.qh, ()));
+        client.state.pointer = Some(seat.get_pointer(&client.qh, ()));
+        self.roundtrip(&mut client);
+        client
+    }
+
+    /// One event-loop round, as the compositor runs it.
+    pub fn dispatch(&mut self) {
+        self.event_loop
+            .dispatch(Some(Duration::ZERO), &mut self.state)
+            .expect("dispatch");
+        self.state.after_round();
+    }
+
+    /// Renders every output (sending frame callbacks) and flushes.
+    pub fn render(&mut self) {
+        self.state.needs_redraw = true;
+        headless::render(&mut self.state);
+        self.state.after_round();
+    }
+
+    /// Exchanges messages until the client's sync request is answered.
+    pub fn roundtrip(&mut self, client: &mut TestClient) {
+        let done = Arc::new(AtomicBool::new(false));
+        client.conn.display().sync(&client.qh, done.clone());
+        for _ in 0..200 {
+            client.conn.flush().expect("client flush");
+            self.dispatch();
+            if let Some(guard) = client.queue.prepare_read() {
+                let _ = guard.read();
+            }
+            client
+                .queue
+                .dispatch_pending(&mut client.state)
+                .expect("client dispatch");
+            if done.load(Ordering::SeqCst) {
+                return;
+            }
+        }
+        panic!("roundtrip did not finish");
+    }
+
+    pub fn windows(&self) -> Vec<ReikaWindow> {
+        self.state.space.elements().cloned().collect()
+    }
+
+    /// The server-side window of a test window.
+    pub fn window(&self, w: &TestWindow) -> ReikaWindow {
+        use wayland_client::Proxy;
+        let id = w.surface.id().protocol_id();
+        self.state
+            .space
+            .elements()
+            .chain(&self.state.minimized)
+            .chain(&self.state.unmapped)
+            .find(|s| {
+                use smithay::reexports::wayland_server::Resource;
+                s.wl_surface().id().protocol_id() == id
+            })
+            .cloned()
+            .expect("server window")
+    }
+
+    pub fn frame_location(&self, w: &TestWindow) -> Option<Point<i32, Logical>> {
+        self.state.space.element_location(&self.window(w))
+    }
+
+    pub fn move_pointer(&mut self, x: f64, y: f64) {
+        self.state.pointer_motion_to((x, y).into(), InputTime::now());
+        self.state.after_round();
+    }
+
+    pub fn click(&mut self, x: f64, y: f64) {
+        self.move_pointer(x, y);
+        self.state
+            .pointer_button(BTN_LEFT, ButtonState::Pressed, InputTime::now());
+        self.state
+            .pointer_button(BTN_LEFT, ButtonState::Released, InputTime::now());
+        self.state.after_round();
+    }
+
+    pub fn key(&mut self, code: u32, state: KeyState) {
+        self.state
+            .keyboard_key(Keycode::new(code), state, InputTime::now());
+        self.state.after_round();
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Configure {
+    pub size: (i32, i32),
+    pub states: Vec<xdg_toplevel::State>,
+    pub bounds: Option<(i32, i32)>,
+    pub decoration: Option<zxdg_toplevel_decoration_v1::Mode>,
+}
+
+impl Configure {
+    pub fn has(&self, state: xdg_toplevel::State) -> bool {
+        self.states.contains(&state)
+    }
+}
+
+#[derive(Default)]
+pub struct WindowEvents {
+    pub configures: Vec<Configure>,
+    pending: Configure,
+    pub serial: Option<u32>,
+    pub closed: bool,
+}
+
+pub struct TestWindow {
+    pub surface: wl_surface::WlSurface,
+    pub xdg_surface: xdg_surface::XdgSurface,
+    pub toplevel: xdg_toplevel::XdgToplevel,
+    pub decoration: Option<zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1>,
+    pub index: usize,
+}
+
+pub struct TestPopup {
+    pub surface: wl_surface::WlSurface,
+    pub xdg_surface: xdg_surface::XdgSurface,
+    pub popup: xdg_popup::XdgPopup,
+    pub size: (i32, i32),
+}
+
+#[derive(Default)]
+pub struct ClientState {
+    pub compositor: Option<wl_compositor::WlCompositor>,
+    pub wm_base: Option<xdg_wm_base::XdgWmBase>,
+    pub shm: Option<wl_shm::WlShm>,
+    pub seat: Option<wl_seat::WlSeat>,
+    pub decoration: Option<zxdg_decoration_manager_v1::ZxdgDecorationManagerV1>,
+    pub outputs: Vec<wl_output::WlOutput>,
+    pub keyboard: Option<wl_keyboard::WlKeyboard>,
+    pub pointer: Option<wl_pointer::WlPointer>,
+    pub windows: Vec<WindowEvents>,
+    /// Keyboard focus: the surface protocol id, or none.
+    pub keyboard_focus: Option<u32>,
+    pub pointer_focus: Option<u32>,
+    pub pointer_serial: u32,
+    pub popup_serial: Option<u32>,
+    /// Advertised globals: name, interface, version.
+    pub globals: Vec<(u32, String, u32)>,
+}
+
+// Option-wrapped globals keep `Default`; these accessors unwrap them.
+macro_rules! global {
+    ($name:ident, $ty:ty) => {
+        impl ClientState {
+            pub fn $name(&self) -> &$ty {
+                self.$name.as_ref().expect(stringify!($name))
+            }
+        }
+    };
+}
+global!(compositor, wl_compositor::WlCompositor);
+global!(wm_base, xdg_wm_base::XdgWmBase);
+global!(shm, wl_shm::WlShm);
+
+pub struct TestClient {
+    pub conn: Connection,
+    pub queue: EventQueue<ClientState>,
+    pub qh: QueueHandle<ClientState>,
+    pub state: ClientState,
+}
+
+impl TestClient {
+    /// Creates a toplevel and makes the initial (bufferless) commit.
+    pub fn toplevel(&mut self, with_decoration: bool) -> TestWindow {
+        let index = self.state.windows.len();
+        self.state.windows.push(WindowEvents::default());
+        let surface = self.state.compositor().create_surface(&self.qh, ());
+        let xdg_surface = self.state.wm_base().get_xdg_surface(&surface, &self.qh, index);
+        let toplevel = xdg_surface.get_toplevel(&self.qh, index);
+        let decoration = if with_decoration {
+            self.state
+                .decoration
+                .as_ref()
+                .map(|m| m.get_toplevel_decoration(&toplevel, &self.qh, index))
+        } else {
+            None
+        };
+        surface.commit();
+        TestWindow {
+            surface,
+            xdg_surface,
+            toplevel,
+            decoration,
+            index,
+        }
+    }
+
+    pub fn events(&self, w: &TestWindow) -> &WindowEvents {
+        &self.state.windows[w.index]
+    }
+
+    pub fn last_configure(&self, w: &TestWindow) -> Configure {
+        self.events(w).configures.last().cloned().expect("a configure")
+    }
+
+    /// Acks the last configure and commits a buffer of `size` (or the configured size).
+    pub fn ack_and_draw(&mut self, w: &TestWindow, size: Option<(i32, i32)>, color: u32) {
+        let configure = self.last_configure(w);
+        let serial = self.events(w).serial.expect("configure serial");
+        w.xdg_surface.ack_configure(serial);
+        let size = match configure.size {
+            (0, 0) | (0, _) | (_, 0) => size.expect("a size for an unsized configure"),
+            s => s,
+        };
+        let buffer = self.buffer(size, color);
+        w.surface.attach(Some(&buffer), 0, 0);
+        w.surface.damage_buffer(0, 0, size.0, size.1);
+        w.surface.commit();
+    }
+
+    pub fn buffer(&self, (w, h): (i32, i32), color: u32) -> wl_buffer::WlBuffer {
+        let mut file = tempfile::tempfile().expect("shm file");
+        let pixels: Vec<u8> = std::iter::repeat_n(color.to_le_bytes(), (w * h) as usize)
+            .flatten()
+            .collect();
+        file.write_all(&pixels).expect("shm write");
+        let pool = self
+            .state
+            .shm()
+            .create_pool(file.as_fd(), w * h * 4, &self.qh, ());
+        let buffer = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, &self.qh, ());
+        pool.destroy();
+        buffer
+    }
+
+    /// A popup of `parent`, at `(x, y)` in its window geometry, with a buffer.
+    pub fn popup(&mut self, parent: &TestWindow, (x, y): (i32, i32), (w, h): (i32, i32)) -> TestPopup {
+        let surface = self.state.compositor().create_surface(&self.qh, ());
+        let xdg_surface = self
+            .state
+            .wm_base()
+            .get_xdg_surface(&surface, &self.qh, usize::MAX);
+        let positioner = self.state.wm_base().create_positioner(&self.qh, ());
+        positioner.set_size(w, h);
+        positioner.set_anchor_rect(x, y, 1, 1);
+        positioner.set_anchor(xdg_positioner::Anchor::TopLeft);
+        positioner.set_gravity(xdg_positioner::Gravity::BottomRight);
+        let popup = xdg_surface.get_popup(Some(&parent.xdg_surface), &positioner, &self.qh, ());
+        surface.commit();
+        TestPopup {
+            surface,
+            xdg_surface,
+            popup,
+            size: (w, h),
+        }
+    }
+
+    /// Acks a popup's configure and gives it a buffer.
+    pub fn draw_popup(&mut self, popup: &TestPopup, color: u32) {
+        let serial = self.state.popup_serial.take().expect("popup configure");
+        popup.xdg_surface.ack_configure(serial);
+        let buffer = self.buffer(popup.size, color);
+        popup.surface.attach(Some(&buffer), 0, 0);
+        popup.surface.commit();
+    }
+
+    /// Requests a frame callback; the returned counter goes up when it is done.
+    pub fn frame(&self, surface: &wl_surface::WlSurface) -> Arc<AtomicU32> {
+        let counter = Arc::new(AtomicU32::new(0));
+        surface.frame(&self.qh, counter.clone());
+        surface.commit();
+        counter
+    }
+}
+
+impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &wl_registry::WlRegistry,
+        event: wl_registry::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_registry::Event::Global {
+            name,
+            interface,
+            version,
+        } = event
+        {
+            state.globals.push((name, interface, version));
+        }
+    }
+}
+
+impl Dispatch<wl_callback::WlCallback, Arc<AtomicBool>> for ClientState {
+    fn event(
+        _: &mut Self,
+        _: &wl_callback::WlCallback,
+        event: wl_callback::Event,
+        done: &Arc<AtomicBool>,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_callback::Event::Done { .. } = event {
+            done.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+impl Dispatch<wl_callback::WlCallback, Arc<AtomicU32>> for ClientState {
+    fn event(
+        _: &mut Self,
+        _: &wl_callback::WlCallback,
+        event: wl_callback::Event,
+        count: &Arc<AtomicU32>,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_callback::Event::Done { .. } = event {
+            count.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
+impl Dispatch<xdg_wm_base::XdgWmBase, ()> for ClientState {
+    fn event(
+        _: &mut Self,
+        base: &xdg_wm_base::XdgWmBase,
+        event: xdg_wm_base::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_wm_base::Event::Ping { serial } = event {
+            base.pong(serial);
+        }
+    }
+}
+
+impl Dispatch<xdg_surface::XdgSurface, usize> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &xdg_surface::XdgSurface,
+        event: xdg_surface::Event,
+        index: &usize,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let xdg_surface::Event::Configure { serial } = event else {
+            return;
+        };
+        match state.windows.get_mut(*index) {
+            Some(w) => {
+                w.serial = Some(serial);
+                let configure = w.pending.clone();
+                w.configures.push(configure);
+            }
+            None => state.popup_serial = Some(serial),
+        }
+    }
+}
+
+impl Dispatch<xdg_toplevel::XdgToplevel, usize> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &xdg_toplevel::XdgToplevel,
+        event: xdg_toplevel::Event,
+        index: &usize,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let w = &mut state.windows[*index];
+        match event {
+            xdg_toplevel::Event::Configure {
+                width,
+                height,
+                states,
+            } => {
+                w.pending.size = (width, height);
+                w.pending.states = states
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .filter_map(|c| xdg_toplevel::State::try_from(u32::from_ne_bytes(*c)).ok())
+                    .collect();
+            }
+            xdg_toplevel::Event::ConfigureBounds { width, height } => {
+                w.pending.bounds = Some((width, height))
+            }
+            xdg_toplevel::Event::Close => w.closed = true,
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1, usize> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1,
+        event: zxdg_toplevel_decoration_v1::Event,
+        index: &usize,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zxdg_toplevel_decoration_v1::Event::Configure {
+            mode: WEnum::Value(mode),
+        } = event
+        {
+            state.windows[*index].pending.decoration = Some(mode);
+        }
+    }
+}
+
+impl Dispatch<wl_keyboard::WlKeyboard, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &wl_keyboard::WlKeyboard,
+        event: wl_keyboard::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use wayland_client::Proxy;
+        match event {
+            wl_keyboard::Event::Enter { surface, .. } => {
+                state.keyboard_focus = Some(surface.id().protocol_id())
+            }
+            wl_keyboard::Event::Leave { .. } => state.keyboard_focus = None,
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<wl_pointer::WlPointer, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &wl_pointer::WlPointer,
+        event: wl_pointer::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use wayland_client::Proxy;
+        match event {
+            wl_pointer::Event::Enter { surface, serial, .. } => {
+                state.pointer_focus = Some(surface.id().protocol_id());
+                state.pointer_serial = serial;
+            }
+            wl_pointer::Event::Leave { .. } => state.pointer_focus = None,
+            wl_pointer::Event::Button { serial, .. } => state.pointer_serial = serial,
+            _ => {}
+        }
+    }
+}
+
+wayland_client::delegate_noop!(ClientState: ignore wl_compositor::WlCompositor);
+wayland_client::delegate_noop!(ClientState: ignore wl_surface::WlSurface);
+wayland_client::delegate_noop!(ClientState: ignore wl_shm::WlShm);
+wayland_client::delegate_noop!(ClientState: ignore wl_shm_pool::WlShmPool);
+wayland_client::delegate_noop!(ClientState: ignore wl_buffer::WlBuffer);
+wayland_client::delegate_noop!(ClientState: ignore wl_seat::WlSeat);
+wayland_client::delegate_noop!(ClientState: ignore wl_output::WlOutput);
+wayland_client::delegate_noop!(ClientState: ignore xdg_positioner::XdgPositioner);
+wayland_client::delegate_noop!(ClientState: ignore xdg_popup::XdgPopup);
+wayland_client::delegate_noop!(ClientState: ignore zxdg_decoration_manager_v1::ZxdgDecorationManagerV1);

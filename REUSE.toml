@@ -1,0 +1,16 @@
+version = 1
+
+# Configuration and metadata files that cannot carry comments, or where a
+# header would be noise.
+[[annotations]]
+path = ["*.json", "*.toml", "*.lock", ".gitignore", ".editorconfig", "*.props", "*.slnx", "*.md", ".github/**"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 ReikaDE contributors"
+SPDX-License-Identifier = "CC0-1.0"
+
+# Built-in copy of reika-theme's generated Night theme (MIT, like reika-theme).
+[[annotations]]
+path = "resources/fallback-theme.toml"
+precedence = "override"
+SPDX-FileCopyrightText = "2026 ReikaDE contributors"
+SPDX-License-Identifier = "MIT"

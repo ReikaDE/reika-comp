@@ -1,0 +1,229 @@
+// SPDX-FileCopyrightText: 2026 ReikaDE contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Interactive move and resize.
+
+use smithay::{
+    input::pointer::{
+        AxisFrame, ButtonEvent, GestureHoldBeginEvent, GestureHoldEndEvent, GesturePinchBeginEvent,
+        GesturePinchEndEvent, GesturePinchUpdateEvent, GestureSwipeBeginEvent, GestureSwipeEndEvent,
+        GestureSwipeUpdateEvent, GrabStartData, MotionEvent, PointerGrab, PointerInnerHandle,
+        RelativeMotionEvent,
+    },
+    reexports::{
+        wayland_protocols::xdg::shell::server::xdg_toplevel, wayland_server::protocol::wl_surface::WlSurface,
+    },
+    utils::{IsAlive, Logical, Point, Size},
+};
+
+use super::ReikaWindow;
+use crate::state::Reika;
+
+/// Smallest client size an interactive resize asks for.
+const MIN_SIZE: i32 = 64;
+
+/// Everything but motion, button, and the lifecycle forwards to the handle.
+macro_rules! forward_rest {
+    () => {
+        fn relative_motion(
+            &mut self,
+            data: &mut Reika,
+            handle: &mut PointerInnerHandle<'_, Reika>,
+            focus: Option<(WlSurface, Point<f64, Logical>)>,
+            event: &RelativeMotionEvent,
+        ) {
+            handle.relative_motion(data, focus, event);
+        }
+        fn axis(&mut self, data: &mut Reika, handle: &mut PointerInnerHandle<'_, Reika>, details: AxisFrame) {
+            handle.axis(data, details);
+        }
+        fn frame(&mut self, data: &mut Reika, handle: &mut PointerInnerHandle<'_, Reika>) {
+            handle.frame(data);
+        }
+        fn gesture_swipe_begin(
+            &mut self,
+            d: &mut Reika,
+            h: &mut PointerInnerHandle<'_, Reika>,
+            e: &GestureSwipeBeginEvent,
+        ) {
+            h.gesture_swipe_begin(d, e);
+        }
+        fn gesture_swipe_update(
+            &mut self,
+            d: &mut Reika,
+            h: &mut PointerInnerHandle<'_, Reika>,
+            e: &GestureSwipeUpdateEvent,
+        ) {
+            h.gesture_swipe_update(d, e);
+        }
+        fn gesture_swipe_end(
+            &mut self,
+            d: &mut Reika,
+            h: &mut PointerInnerHandle<'_, Reika>,
+            e: &GestureSwipeEndEvent,
+        ) {
+            h.gesture_swipe_end(d, e);
+        }
+        fn gesture_pinch_begin(
+            &mut self,
+            d: &mut Reika,
+            h: &mut PointerInnerHandle<'_, Reika>,
+            e: &GesturePinchBeginEvent,
+        ) {
+            h.gesture_pinch_begin(d, e);
+        }
+        fn gesture_pinch_update(
+            &mut self,
+            d: &mut Reika,
+            h: &mut PointerInnerHandle<'_, Reika>,
+            e: &GesturePinchUpdateEvent,
+        ) {
+            h.gesture_pinch_update(d, e);
+        }
+        fn gesture_pinch_end(
+            &mut self,
+            d: &mut Reika,
+            h: &mut PointerInnerHandle<'_, Reika>,
+            e: &GesturePinchEndEvent,
+        ) {
+            h.gesture_pinch_end(d, e);
+        }
+        fn gesture_hold_begin(
+            &mut self,
+            d: &mut Reika,
+            h: &mut PointerInnerHandle<'_, Reika>,
+            e: &GestureHoldBeginEvent,
+        ) {
+            h.gesture_hold_begin(d, e);
+        }
+        fn gesture_hold_end(
+            &mut self,
+            d: &mut Reika,
+            h: &mut PointerInnerHandle<'_, Reika>,
+            e: &GestureHoldEndEvent,
+        ) {
+            h.gesture_hold_end(d, e);
+        }
+        fn start_data(&self) -> &GrabStartData<Reika> {
+            &self.start
+        }
+    };
+}
+
+/// Ends a grab when no button is held any more.
+fn release_when_idle<G: PointerGrab<Reika>>(
+    grab: &mut G,
+    data: &mut Reika,
+    handle: &mut PointerInnerHandle<'_, Reika>,
+    event: &ButtonEvent,
+) {
+    handle.button(data, event);
+    if handle.current_pressed().is_empty() {
+        handle.unset_grab(grab, data, event.serial, event.time, true);
+    }
+}
+
+pub struct MoveGrab {
+    pub start: GrabStartData<Reika>,
+    pub window: ReikaWindow,
+    /// Frame location when the grab started.
+    pub initial_loc: Point<i32, Logical>,
+}
+
+impl PointerGrab<Reika> for MoveGrab {
+    fn motion(
+        &mut self,
+        data: &mut Reika,
+        handle: &mut PointerInnerHandle<'_, Reika>,
+        _focus: Option<(WlSurface, Point<f64, Logical>)>,
+        event: &MotionEvent,
+    ) {
+        handle.motion(data, None, event);
+        let delta = event.location - self.start.location;
+        let loc = (self.initial_loc.to_f64() + delta).to_i32_round();
+        data.space.map_element(self.window.clone(), loc, false);
+        data.needs_redraw = true;
+    }
+
+    fn button(&mut self, data: &mut Reika, handle: &mut PointerInnerHandle<'_, Reika>, event: &ButtonEvent) {
+        release_when_idle(self, data, handle, event);
+    }
+
+    fn unset(&mut self, data: &mut Reika) {
+        tracing::debug!(window = data.describe_window(&self.window), "move ended");
+    }
+
+    forward_rest!();
+}
+
+pub struct ResizeGrab {
+    pub start: GrabStartData<Reika>,
+    pub window: ReikaWindow,
+    pub edges: xdg_toplevel::ResizeEdge,
+    pub initial_size: Size<i32, Logical>,
+    pub last_size: Size<i32, Logical>,
+}
+
+impl PointerGrab<Reika> for ResizeGrab {
+    fn motion(
+        &mut self,
+        data: &mut Reika,
+        handle: &mut PointerInnerHandle<'_, Reika>,
+        _focus: Option<(WlSurface, Point<f64, Logical>)>,
+        event: &MotionEvent,
+    ) {
+        handle.motion(data, None, event);
+        if !self.window.alive() {
+            handle.unset_grab(self, data, event.serial, event.time, true);
+            return;
+        }
+        use xdg_toplevel::ResizeEdge as E;
+        let delta = (event.location - self.start.location).to_i32_round::<i32>();
+        let (mut w, mut h) = (self.initial_size.w, self.initial_size.h);
+        match self.edges {
+            E::Left | E::TopLeft | E::BottomLeft => w -= delta.x,
+            E::Right | E::TopRight | E::BottomRight => w += delta.x,
+            _ => {}
+        }
+        match self.edges {
+            E::Top | E::TopLeft | E::TopRight => h -= delta.y,
+            E::Bottom | E::BottomLeft | E::BottomRight => h += delta.y,
+            _ => {}
+        }
+        let (min, max) = smithay::wayland::compositor::with_states(self.window.wl_surface(), |states| {
+            let mut guard = states
+                .cached_state
+                .get::<smithay::wayland::shell::xdg::SurfaceCachedState>();
+            let data = guard.current();
+            (data.min_size, data.max_size)
+        });
+        let clamp =
+            |v: i32, lo: i32, hi: i32| v.max(lo.max(MIN_SIZE)).min(if hi > 0 { hi } else { i32::MAX });
+        let size = Size::from((clamp(w, min.w, max.w), clamp(h, min.h, max.h)));
+        if size != self.last_size {
+            self.last_size = size;
+            self.window.toplevel().with_pending_state(|s| s.size = Some(size));
+            self.window.toplevel().send_pending_configure();
+        }
+    }
+
+    fn button(&mut self, data: &mut Reika, handle: &mut PointerInnerHandle<'_, Reika>, event: &ButtonEvent) {
+        release_when_idle(self, data, handle, event);
+    }
+
+    fn unset(&mut self, _data: &mut Reika) {
+        if !self.window.alive() {
+            return;
+        }
+        if let Some(resize) = self.window.data().resize.as_mut() {
+            resize.done = true;
+        }
+        self.window.toplevel().with_pending_state(|s| {
+            s.states.unset(xdg_toplevel::State::Resizing);
+            s.size = Some(self.last_size);
+        });
+        self.window.toplevel().send_pending_configure();
+    }
+
+    forward_rest!();
+}

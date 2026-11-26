@@ -1,0 +1,16 @@
+// SPDX-FileCopyrightText: 2026 ReikaDE contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Reika DE's Wayland compositor.
+
+pub mod backend;
+pub mod input;
+pub mod logging;
+pub mod render;
+pub mod screenshot;
+pub mod shell;
+pub mod state;
+pub mod theme;
+mod wayland;
+
+pub use state::{Options, Reika};

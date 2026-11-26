@@ -1,0 +1,242 @@
+// SPDX-FileCopyrightText: 2026 ReikaDE contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use std::{ffi::OsString, sync::Arc, time::Instant};
+
+use smithay::utils::IsAlive;
+
+use smithay::{
+    desktop::{PopupManager, Space},
+    input::{Seat, SeatState, keyboard::XkbConfig, pointer::CursorImageStatus},
+    output::Output,
+    reexports::{
+        calloop::{Interest, LoopHandle, LoopSignal, Mode, PostAction, generic::Generic},
+        wayland_server::{
+            Display, DisplayHandle,
+            backend::{ClientData, ClientId, DisconnectReason},
+            protocol::wl_surface::WlSurface,
+        },
+    },
+    wayland::{
+        compositor::{CompositorClientState, CompositorState},
+        dmabuf::DmabufState,
+        output::OutputManagerState,
+        selection::{data_device::DataDeviceState, primary_selection::PrimarySelectionState},
+        shell::{
+            kde::decoration::KdeDecorationState,
+            xdg::{XdgShellState, decoration::XdgDecorationState},
+        },
+        shm::ShmState,
+        socket::ListeningSocketSource,
+    },
+};
+
+use crate::{
+    backend::Backend,
+    shell::{FramePart, ReikaWindow},
+    theme::Theme,
+};
+
+pub struct Reika {
+    pub display_handle: DisplayHandle,
+    pub loop_handle: LoopHandle<'static, Reika>,
+    pub loop_signal: LoopSignal,
+    pub start_time: Instant,
+    pub socket_name: Option<OsString>,
+    pub theme: Theme,
+    pub backend: Backend,
+
+    // Window management.
+    pub space: Space<ReikaWindow>,
+    pub popups: PopupManager,
+    /// Toplevels that have not committed a buffer yet; mapped on their first buffer.
+    pub unmapped: Vec<ReikaWindow>,
+    pub minimized: Vec<ReikaWindow>,
+    /// Most recently used first; mapped and minimized windows.
+    pub focus_order: Vec<ReikaWindow>,
+    /// Alt+Tab position in `focus_order` while Alt is held.
+    pub switcher: Option<usize>,
+    /// Frame part under the pointer, and the one a button press started on.
+    pub frame_hover: Option<(ReikaWindow, FramePart)>,
+    pub frame_pressed: Option<(ReikaWindow, FramePart)>,
+
+    // Seat.
+    pub seat: Seat<Reika>,
+    pub cursor_status: CursorImageStatus,
+    pub dnd_icon: Option<WlSurface>,
+
+    // Protocol state.
+    pub compositor_state: CompositorState,
+    pub xdg_shell_state: XdgShellState,
+    pub xdg_decoration_state: XdgDecorationState,
+    pub kde_decoration_state: KdeDecorationState,
+    pub shm_state: ShmState,
+    pub dmabuf_state: DmabufState,
+    pub output_manager_state: OutputManagerState,
+    pub seat_state: SeatState<Reika>,
+    pub data_device_state: DataDeviceState,
+    pub primary_selection_state: PrimarySelectionState,
+
+    /// Set when something on screen changed; the backend renders on the next round.
+    pub needs_redraw: bool,
+    /// Development screenshot requested for the next frame.
+    pub screenshot: Option<std::path::PathBuf>,
+}
+
+/// Options that do not come from configuration yet.
+#[derive(Debug, Clone, Default)]
+pub struct Options {
+    /// Socket name; `None` picks the first free `wayland-N`. Tests pass `Some("")` for no socket.
+    pub socket: Option<String>,
+    pub theme: Option<String>,
+    pub xkb_layout: String,
+    pub xkb_model: String,
+}
+
+impl Reika {
+    pub fn new(
+        display: Display<Reika>,
+        loop_handle: LoopHandle<'static, Reika>,
+        loop_signal: LoopSignal,
+        options: &Options,
+    ) -> Reika {
+        let dh = display.handle();
+
+        let compositor_state = CompositorState::new::<Self>(&dh);
+        let xdg_shell_state = XdgShellState::new::<Self>(&dh);
+        let xdg_decoration_state = XdgDecorationState::new::<Self>(&dh);
+        let kde_decoration_state = KdeDecorationState::new::<Self>(
+            &dh,
+            smithay::reexports::wayland_protocols_misc::server_decoration::server::org_kde_kwin_server_decoration_manager::Mode::Server,
+        );
+        let shm_state = ShmState::new::<Self>(&dh, vec![]);
+        let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(&dh);
+        let data_device_state = DataDeviceState::new::<Self>(&dh);
+        let primary_selection_state = PrimarySelectionState::new::<Self>(&dh);
+        smithay::wayland::viewporter::ViewporterState::new::<Self>(&dh);
+        smithay::wayland::fractional_scale::FractionalScaleManagerState::new::<Self>(&dh);
+
+        let mut seat_state = SeatState::new();
+        let mut seat = seat_state.new_wl_seat(&dh, "seat0");
+        let xkb = XkbConfig {
+            layout: &options.xkb_layout,
+            model: &options.xkb_model,
+            ..Default::default()
+        };
+        seat.add_keyboard(xkb, 400, 30)
+            .expect("keyboard with the configured xkb layout");
+        seat.add_pointer();
+
+        let theme = Theme::load(options.theme.as_deref().unwrap_or("night"));
+
+        let socket_name = match options.socket.as_deref() {
+            Some("") => None,
+            Some(name) => Some(Self::listen(
+                ListeningSocketSource::with_name(name).expect("Wayland socket"),
+                &loop_handle,
+            )),
+            None => Some(Self::listen(
+                ListeningSocketSource::new_auto().expect("Wayland socket"),
+                &loop_handle,
+            )),
+        };
+
+        // Client requests are dispatched as they arrive; replies are flushed
+        // once per event-loop round (`Reika::after_round`).
+        loop_handle
+            .insert_source(
+                Generic::new(display, Interest::READ, Mode::Level),
+                |_, display, state| {
+                    // Safety: the display is not dropped while the source exists.
+                    unsafe {
+                        display
+                            .get_mut()
+                            .dispatch_clients(state)
+                            .expect("dispatching clients")
+                    };
+                    Ok(PostAction::Continue)
+                },
+            )
+            .expect("display source");
+
+        Reika {
+            display_handle: dh,
+            loop_handle,
+            loop_signal,
+            start_time: Instant::now(),
+            socket_name,
+            theme,
+            backend: Backend::None,
+            space: Space::default(),
+            popups: PopupManager::default(),
+            unmapped: Vec::new(),
+            minimized: Vec::new(),
+            focus_order: Vec::new(),
+            switcher: None,
+            frame_hover: None,
+            frame_pressed: None,
+            seat,
+            cursor_status: CursorImageStatus::default_named(),
+            dnd_icon: None,
+            compositor_state,
+            xdg_shell_state,
+            xdg_decoration_state,
+            kde_decoration_state,
+            shm_state,
+            dmabuf_state: DmabufState::new(),
+            output_manager_state,
+            seat_state,
+            data_device_state,
+            primary_selection_state,
+            needs_redraw: true,
+            screenshot: None,
+        }
+    }
+
+    fn listen(socket: ListeningSocketSource, loop_handle: &LoopHandle<'static, Reika>) -> OsString {
+        let name = socket.socket_name().to_os_string();
+        loop_handle
+            .insert_source(socket, |stream, _, state| {
+                if let Err(e) = state
+                    .display_handle
+                    .insert_client(stream, Arc::new(ClientState::default()))
+                {
+                    tracing::warn!("rejected a client: {e}");
+                }
+            })
+            .expect("socket source");
+        name
+    }
+
+    /// Runs after every event-loop round, in every backend: cleans up and
+    /// flushes queued messages to clients. (The previous attempt flushed only
+    /// on redraw, so on the console clients never appeared.)
+    pub fn after_round(&mut self) {
+        self.space.refresh();
+        self.popups.cleanup();
+        self.unmapped.retain(|w| w.alive());
+        self.minimized.retain(|w| w.alive());
+        self.focus_order.retain(|w| w.alive());
+        if self.needs_redraw {
+            self.backend.schedule_redraw();
+        }
+        if let Err(e) = self.display_handle.flush_clients() {
+            tracing::warn!("flushing clients: {e}");
+        }
+    }
+
+    pub fn outputs(&self) -> Vec<Output> {
+        self.space.outputs().cloned().collect()
+    }
+}
+
+/// Per-client data.
+#[derive(Default)]
+pub struct ClientState {
+    pub compositor_state: CompositorClientState,
+}
+
+impl ClientData for ClientState {
+    fn initialized(&self, _client_id: ClientId) {}
+    fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {}
+}

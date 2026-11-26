@@ -1,0 +1,456 @@
+// SPDX-FileCopyrightText: 2026 ReikaDE contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Window management: placement, focus and activation, minimize, maximize,
+//! fullscreen.
+//!
+//! Rules carried from the previous attempt (`08-lessons`):
+//! - raising never activates; every activation change sends a configure,
+//!   including to minimized windows;
+//! - the first configure carries the usable area less the frame as bounds;
+//! - minimize records the window's position;
+//! - output geometry and usable area are kept apart;
+//! - placement assumes a frame until the client says otherwise.
+
+pub mod grabs;
+mod window;
+
+use smithay::{
+    desktop::space::SpaceElement,
+    input::pointer::Focus,
+    output::Output,
+    reexports::{wayland_protocols::xdg::shell::server::xdg_toplevel, wayland_server::Resource},
+    utils::{IsAlive, Logical, Point, Rectangle, SERIAL_COUNTER, Serial, Size},
+    wayland::seat::WaylandFocus,
+};
+
+pub use window::{FramePart, ReikaWindow, Resize, Restore, WindowData, WindowRenderElement, frame_extra};
+
+use crate::state::Reika;
+
+/// Offset between successive new windows on the same spot.
+const CASCADE: i32 = 32;
+
+impl Reika {
+    /// The output a point is on, or the first output.
+    pub fn output_at(&self, point: Point<f64, Logical>) -> Option<Output> {
+        self.space
+            .output_under(point)
+            .next()
+            .or_else(|| self.space.outputs().next())
+            .cloned()
+    }
+
+    /// The output under the pointer.
+    pub fn active_output(&self) -> Option<Output> {
+        self.output_at(self.seat.get_pointer().expect("pointer").current_location())
+    }
+
+    /// The output a window is mostly on.
+    pub fn window_output(&self, window: &ReikaWindow) -> Option<Output> {
+        let geo = self.space.element_geometry(window)?;
+        let center = geo.loc.to_f64() + geo.size.to_f64().downscale(2.0).to_point();
+        self.output_at(center)
+    }
+
+    /// Usable area of an output: its geometry less exclusive zones (layer
+    /// shell, Phase 1 M2). Never the same value as the output's own geometry
+    /// by accident: callers needing the origin use `output_geometry`.
+    pub fn work_area(&self, output: &Output) -> Rectangle<i32, Logical> {
+        let geo = self.space.output_geometry(output).unwrap_or_default();
+        let zone = smithay::desktop::layer_map_for_output(output).non_exclusive_zone();
+        Rectangle::new(geo.loc + zone.loc, zone.size)
+    }
+
+    pub fn find_window(
+        &self,
+        surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+    ) -> Option<ReikaWindow> {
+        self.space
+            .elements()
+            .chain(&self.minimized)
+            .chain(&self.unmapped)
+            .find(|w| w.wl_surface() == surface)
+            .cloned()
+    }
+
+    pub fn focused_window(&self) -> Option<ReikaWindow> {
+        let focus = self.seat.get_keyboard()?.current_focus()?;
+        self.space.elements().find(|w| *w.wl_surface() == focus).cloned()
+    }
+
+    /// Sends the first configure: no size (the client picks), bounds of the
+    /// usable area less the frame, server-side decorations preferred.
+    pub fn initial_configure(&mut self, window: &ReikaWindow) {
+        let bounds = self.active_output().map(|o| {
+            let area = self.work_area(&o);
+            let extra = frame_extra(true, self.theme.titlebar_height);
+            Size::from(((area.size.w - extra.w).max(1), (area.size.h - extra.h).max(1)))
+        });
+        let toplevel = window.toplevel();
+        toplevel.with_pending_state(|state| state.bounds = bounds);
+        toplevel.send_configure();
+    }
+
+    /// Maps a toplevel on its first buffer: placed centered on the active
+    /// output's usable area, cascaded past windows already there, raised and
+    /// focused.
+    pub fn map_window(&mut self, window: ReikaWindow) {
+        self.unmapped.retain(|w| w != &window);
+        let Some(output) = self.active_output() else {
+            tracing::warn!("no output to map a window on");
+            return;
+        };
+        let area = self.work_area(&output);
+        let loc = if window.is_fullscreen() {
+            self.space.output_geometry(&output).unwrap_or_default().loc
+        } else if window.is_maximized() {
+            area.loc
+        } else {
+            // Assume a frame for placement until the client says otherwise:
+            // GTK sets up its decoration after the first commit.
+            let size = window.client_geometry().size + frame_extra(true, self.theme.titlebar_height);
+            let mut loc = area.loc + Point::from(((area.size.w - size.w) / 2, (area.size.h - size.h) / 2));
+            while self
+                .space
+                .elements()
+                .any(|w| self.space.element_location(w) == Some(loc))
+            {
+                loc += Point::from((CASCADE, CASCADE));
+            }
+            clamp_to_area(loc, size, area)
+        };
+        let title = smithay::wayland::compositor::with_states(window.wl_surface(), |s| {
+            s.data_map
+                .get::<smithay::wayland::shell::xdg::XdgToplevelSurfaceData>()
+                .and_then(|d| d.lock().ok().map(|d| (d.app_id.clone(), d.title.clone())))
+        });
+        tracing::info!(?title, ?loc, size = ?window.client_geometry().size, "window mapped");
+        self.space.map_element(window.clone(), loc, false);
+        self.focus_window(Some(&window), SERIAL_COUNTER.next_serial());
+    }
+
+    /// Raises a window. Never changes activation (Smithay's
+    /// `raise_element(_, true)` did, without a configure).
+    pub fn raise(&mut self, window: &ReikaWindow) {
+        self.space.raise_element(window, false);
+        self.needs_redraw = true;
+    }
+
+    /// Gives a window keyboard focus and activation, and deactivates every
+    /// other window, minimized ones included. Every change sends a configure.
+    pub fn focus_window(&mut self, window: Option<&ReikaWindow>, serial: Serial) {
+        let all: Vec<ReikaWindow> = self.space.elements().chain(&self.minimized).cloned().collect();
+        for w in &all {
+            let active = Some(w) == window;
+            if w.0.set_activated(active) {
+                w.toplevel().send_pending_configure();
+            }
+        }
+        if let Some(window) = window {
+            if self.switcher.is_none() {
+                self.focus_order.retain(|w| w != window);
+                self.focus_order.insert(0, window.clone());
+            } else if !self.focus_order.contains(window) {
+                self.focus_order.push(window.clone());
+            }
+        }
+        let keyboard = self.seat.get_keyboard().expect("keyboard");
+        keyboard.set_focus(self, window.map(|w| w.wl_surface().clone()), serial);
+        self.needs_redraw = true;
+    }
+
+    /// Focus after the focused window went away: the most recently used
+    /// window that is still mapped.
+    pub fn focus_next(&mut self) {
+        let next = self
+            .focus_order
+            .iter()
+            .find(|w| w.alive() && self.space.elements().any(|m| m == *w))
+            .cloned();
+        self.focus_window(next.as_ref(), SERIAL_COUNTER.next_serial());
+    }
+
+    pub fn window_destroyed(&mut self, window: &ReikaWindow) {
+        let was_focused = self.focused_window().as_ref() == Some(window);
+        self.space.unmap_elem(window);
+        self.unmapped.retain(|w| w != window);
+        self.minimized.retain(|w| w != window);
+        self.focus_order.retain(|w| w != window);
+        if was_focused || self.focused_window().is_none() {
+            self.focus_next();
+        }
+        self.needs_redraw = true;
+    }
+
+    pub fn minimize(&mut self, window: &ReikaWindow) {
+        let Some(loc) = self.space.element_location(window) else {
+            return;
+        };
+        window.data().minimized_at = Some(loc);
+        self.space.unmap_elem(window);
+        self.minimized.push(window.clone());
+        tracing::info!(?loc, "window minimized");
+        if window.0.set_activated(false) {
+            window.toplevel().send_pending_configure();
+        }
+        self.focus_next();
+    }
+
+    /// Maps a minimized window where it was, raised and focused.
+    pub fn unminimize(&mut self, window: &ReikaWindow) {
+        if !self.minimized.contains(window) {
+            return;
+        }
+        self.minimized.retain(|w| w != window);
+        let loc = window.data().minimized_at.take().unwrap_or_default();
+        self.space.map_element(window.clone(), loc, false);
+        self.focus_window(Some(window), SERIAL_COUNTER.next_serial());
+    }
+
+    /// Restores a minimized window or focuses and raises a mapped one.
+    pub fn activate(&mut self, window: &ReikaWindow) {
+        if self.minimized.contains(window) {
+            self.unminimize(window);
+        } else {
+            self.raise(window);
+            self.focus_window(Some(window), SERIAL_COUNTER.next_serial());
+        }
+    }
+
+    fn save_restore(&self, window: &ReikaWindow) {
+        if window.is_maximized() || window.is_fullscreen() {
+            return;
+        }
+        if let Some(loc) = self.space.element_location(window) {
+            window.data().restore = Some(Restore {
+                loc,
+                size: window.client_geometry().size,
+            });
+        }
+    }
+
+    /// Maximize fills the usable area less the frame.
+    pub fn maximize(&mut self, window: &ReikaWindow) {
+        let Some(output) = self.window_output(window) else {
+            return;
+        };
+        self.save_restore(window);
+        let area = self.work_area(&output);
+        let extra = frame_extra(window.has_frame(), window.data().titlebar_height);
+        window.toplevel().with_pending_state(|state| {
+            state.states.set(xdg_toplevel::State::Maximized);
+            state.states.unset(xdg_toplevel::State::Fullscreen);
+            state.size = Some((area.size.w - extra.w, area.size.h - extra.h).into());
+        });
+        window.toplevel().send_pending_configure();
+        self.space.map_element(window.clone(), area.loc, false);
+        self.needs_redraw = true;
+    }
+
+    pub fn unmaximize(&mut self, window: &ReikaWindow) {
+        let restore = window.data().restore.take();
+        window.toplevel().with_pending_state(|state| {
+            state.states.unset(xdg_toplevel::State::Maximized);
+            state.size = restore.map(|r| r.size);
+        });
+        window.toplevel().send_pending_configure();
+        if let Some(restore) = restore {
+            self.space.map_element(window.clone(), restore.loc, false);
+        }
+        self.needs_redraw = true;
+    }
+
+    pub fn toggle_maximize(&mut self, window: &ReikaWindow) {
+        let pending = window
+            .toplevel()
+            .with_pending_state(|s| s.states.contains(xdg_toplevel::State::Maximized));
+        if pending {
+            self.unmaximize(window)
+        } else {
+            self.maximize(window)
+        }
+    }
+
+    /// Fullscreen covers one output, without a frame. (The previous attempt
+    /// had none until a game failed in daily use.)
+    pub fn fullscreen(&mut self, window: &ReikaWindow, output: Option<Output>) {
+        let Some(output) = output.or_else(|| self.window_output(window)) else {
+            return;
+        };
+        let Some(geo) = self.space.output_geometry(&output) else {
+            return;
+        };
+        self.save_restore(window);
+        let client = self.display_handle.get_client(window.wl_surface().id()).ok();
+        let wl_output = client.and_then(|c| output.client_outputs(&c).next());
+        window.toplevel().with_pending_state(|state| {
+            state.states.set(xdg_toplevel::State::Fullscreen);
+            state.size = Some(geo.size);
+            state.fullscreen_output = wl_output;
+        });
+        window.toplevel().send_pending_configure();
+        self.space.map_element(window.clone(), geo.loc, false);
+        self.raise(window);
+        tracing::info!(output = output.name(), "window fullscreen");
+    }
+
+    pub fn unfullscreen(&mut self, window: &ReikaWindow) {
+        let restore = window.data().restore.take();
+        let maximized = window.toplevel().with_pending_state(|state| {
+            state.states.unset(xdg_toplevel::State::Fullscreen);
+            state.fullscreen_output = None;
+            state.size = restore.map(|r| r.size);
+            state.states.contains(xdg_toplevel::State::Maximized)
+        });
+        window.toplevel().send_pending_configure();
+        if maximized {
+            window.data().restore = restore;
+            self.maximize(window);
+        } else if let Some(restore) = restore {
+            self.space.map_element(window.clone(), restore.loc, false);
+        }
+        self.needs_redraw = true;
+    }
+
+    /// Keeps the frame's top-left in place when a client resizes itself, and
+    /// the opposite edge in place during an interactive resize from the top
+    /// or left. Called on every toplevel commit.
+    pub fn window_committed(&mut self, window: &ReikaWindow) {
+        let Some(loc) = self.space.element_location(window) else {
+            return;
+        };
+        let resize = window.data().resize;
+        let Some(resize) = resize else { return };
+        use xdg_toplevel::ResizeEdge as E;
+        let size = window.client_geometry().size;
+        let mut new_loc = loc;
+        if matches!(resize.edges, E::Left | E::TopLeft | E::BottomLeft) {
+            new_loc.x = resize.initial_loc.x + (resize.initial_size.w - size.w);
+        }
+        if matches!(resize.edges, E::Top | E::TopLeft | E::TopRight) {
+            new_loc.y = resize.initial_loc.y + (resize.initial_size.h - size.h);
+        }
+        if new_loc != loc {
+            self.space.map_element(window.clone(), new_loc, false);
+        }
+        let resizing = window.has_state(xdg_toplevel::State::Resizing);
+        if resize.done && !resizing {
+            window.data().resize = None;
+        }
+    }
+
+    pub fn close(&mut self, window: &ReikaWindow) {
+        window.toplevel().send_close();
+    }
+
+    /// The window and frame part under a point, top first.
+    pub fn window_under(&self, point: Point<f64, Logical>) -> Option<(ReikaWindow, Point<i32, Logical>)> {
+        self.space.element_under(point).map(|(w, loc)| (w.clone(), loc))
+    }
+
+    /// Starts an interactive move with the pointer.
+    pub fn start_move(
+        &mut self,
+        window: &ReikaWindow,
+        start: smithay::input::pointer::GrabStartData<Reika>,
+        serial: Serial,
+    ) {
+        let Some(initial) = self.space.element_location(window) else {
+            return;
+        };
+        if window.is_maximized() {
+            // Dragging a maximized window restores it under the pointer.
+            let restore = window.data().restore;
+            self.unmaximize(window);
+            let width = restore.map(|r| r.size.w).unwrap_or(400) as f64;
+            let ptr = start.location;
+            let loc = Point::from(((ptr.x - width / 2.0) as i32, (ptr.y - 10.0) as i32));
+            self.space.map_element(window.clone(), loc, false);
+            let grab = grabs::MoveGrab {
+                start,
+                window: window.clone(),
+                initial_loc: loc,
+            };
+            self.seat
+                .get_pointer()
+                .expect("pointer")
+                .set_grab(self, grab, serial, Focus::Clear);
+            return;
+        }
+        let grab = grabs::MoveGrab {
+            start,
+            window: window.clone(),
+            initial_loc: initial,
+        };
+        self.seat
+            .get_pointer()
+            .expect("pointer")
+            .set_grab(self, grab, serial, Focus::Clear);
+    }
+
+    /// Starts an interactive resize with the pointer.
+    pub fn start_resize(
+        &mut self,
+        window: &ReikaWindow,
+        edges: xdg_toplevel::ResizeEdge,
+        start: smithay::input::pointer::GrabStartData<Reika>,
+        serial: Serial,
+    ) {
+        let Some(initial_loc) = self.space.element_location(window) else {
+            return;
+        };
+        let initial_size = window.client_geometry().size;
+        window.data().resize = Some(Resize {
+            edges,
+            initial_loc,
+            initial_size,
+            done: false,
+        });
+        window.toplevel().with_pending_state(|s| {
+            s.states.set(xdg_toplevel::State::Resizing);
+        });
+        window.toplevel().send_pending_configure();
+        let grab = grabs::ResizeGrab {
+            start,
+            window: window.clone(),
+            edges,
+            initial_size,
+            last_size: initial_size,
+        };
+        self.seat
+            .get_pointer()
+            .expect("pointer")
+            .set_grab(self, grab, serial, Focus::Clear);
+    }
+
+    /// Logs geometry for development scripts and tests.
+    pub fn describe_window(&self, window: &ReikaWindow) -> String {
+        let loc = self.space.element_location(window);
+        let geo = SpaceElement::geometry(window);
+        format!(
+            "frame at {loc:?}, size {:?}, framed {}",
+            geo.size,
+            window.has_frame()
+        )
+    }
+
+    pub fn wl_focus_is(&self, window: &ReikaWindow) -> bool {
+        self.seat
+            .get_keyboard()
+            .and_then(|k| k.current_focus())
+            .is_some_and(|f| f.wl_surface().as_deref() == Some(window.wl_surface()))
+    }
+}
+
+/// Keeps the title bar reachable: the frame's top-left inside the area, and
+/// as much of the window as fits.
+fn clamp_to_area(
+    loc: Point<i32, Logical>,
+    size: Size<i32, Logical>,
+    area: Rectangle<i32, Logical>,
+) -> Point<i32, Logical> {
+    let max_x = (area.loc.x + area.size.w - size.w).max(area.loc.x);
+    let max_y = (area.loc.y + area.size.h - size.h).max(area.loc.y);
+    (loc.x.clamp(area.loc.x, max_x), loc.y.clamp(area.loc.y, max_y)).into()
+}

@@ -1,0 +1,51 @@
+[workspace]
+resolver = "3"
+members = ["."]
+
+[workspace.package]
+edition = "2024"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/ReikaDE/reika-comp"
+
+[workspace.dependencies]
+# Every crate uses ReikaDE/smithay at the revision in reika-epoch/pins.env.
+smithay = { git = "https://github.com/ReikaDE/smithay", rev = "414e01dce28bbdf62625a9a9fa413005c4932dae", default-features = false }
+
+[package]
+name = "reika-comp"
+version = "0.1.0"
+description = "Reika DE's Wayland compositor"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+png = "0.18"
+serde = { version = "1", features = ["derive"] }
+toml = "0.9"
+tracing = "0.1.37"
+tracing-subscriber = { version = "0.3.16", features = ["env-filter"] }
+
+[dependencies.smithay]
+workspace = true
+features = [
+    "backend_winit",
+    "backend_drm",
+    "backend_egl",
+    "renderer_gl",
+    "renderer_pixman",
+    "desktop",
+    "wayland_frontend",
+]
+
+[dev-dependencies]
+wayland-client = "0.31.14"
+wayland-protocols = { version = "0.32.13", features = ["client"] }
+wayland-protocols-misc = { version = "0.3.12", features = ["client"] }
+tempfile = "3"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
