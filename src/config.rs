@@ -483,6 +483,33 @@ impl Reika {
     /// Keyboard settings in effect.
     pub fn keyboard_setting(&self) -> Keyboard {
         let mut k = self.settings.keyboard.clone();
+        // Unset in the settings: the system's keyboard (as GNOME and KDE take
+        // it), unless XKB_DEFAULT_* says otherwise (a console login sets
+        // neither, so xkb fell back to US on the first console runs).
+        let env_set = [
+            "XKB_DEFAULT_LAYOUT",
+            "XKB_DEFAULT_MODEL",
+            "XKB_DEFAULT_VARIANT",
+            "XKB_DEFAULT_OPTIONS",
+        ]
+        .iter()
+        .any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty()));
+        if k.layout.is_empty() && !env_set && self.options.system_keyboard {
+            let system = system_keyboard();
+            if let Some(system) = system {
+                tracing::info!(?system, "keyboard from the system settings");
+                k.layout = system.layout;
+                if k.model.is_empty() {
+                    k.model = system.model;
+                }
+                if k.variant.is_empty() {
+                    k.variant = system.variant;
+                }
+                if k.options.is_empty() {
+                    k.options = system.options;
+                }
+            }
+        }
         if !self.options.xkb_layout.is_empty() {
             k.layout = self.options.xkb_layout.clone();
         }
@@ -493,9 +520,111 @@ impl Reika {
     }
 }
 
+/// The system keyboard as systemd-localed keeps it: `XKB*` in
+/// `/etc/vconsole.conf` (newer systemd), else `/etc/X11/xorg.conf.d/00-keyboard.conf`,
+/// else the console keymap through systemd's `kbd-model-map`.
+pub fn system_keyboard() -> Option<Keyboard> {
+    let read = |p: &str| std::fs::read_to_string(p).ok();
+    let vconsole = read("/etc/vconsole.conf");
+    vconsole
+        .as_deref()
+        .and_then(keyboard_from_vconsole)
+        .or_else(|| {
+            read("/etc/X11/xorg.conf.d/00-keyboard.conf")
+                .as_deref()
+                .and_then(keyboard_from_xorg)
+        })
+        .or_else(|| {
+            let keymap = vconsole.as_deref().and_then(|v| shell_var(v, "KEYMAP"))?;
+            keyboard_from_model_map(&read("/usr/share/systemd/kbd-model-map")?, &keymap)
+        })
+}
+
+/// `NAME=value` or `NAME="value"` in a shell-style file.
+fn shell_var(text: &str, name: &str) -> Option<String> {
+    text.lines().find_map(|l| {
+        let (k, v) = l.trim().split_once('=')?;
+        (k.trim() == name).then(|| v.trim().trim_matches('"').trim_matches('\'').to_string())
+    })
+}
+
+fn keyboard_from_vconsole(text: &str) -> Option<Keyboard> {
+    let layout = shell_var(text, "XKBLAYOUT").filter(|l| !l.is_empty())?;
+    Some(Keyboard {
+        layout,
+        model: shell_var(text, "XKBMODEL").unwrap_or_default(),
+        variant: shell_var(text, "XKBVARIANT").unwrap_or_default(),
+        options: shell_var(text, "XKBOPTIONS").unwrap_or_default(),
+        ..Default::default()
+    })
+}
+
+fn keyboard_from_xorg(text: &str) -> Option<Keyboard> {
+    let option = |name: &str| {
+        text.lines().find_map(|l| {
+            let rest = l.trim().strip_prefix("Option")?.trim();
+            let mut parts = rest.split('"').filter(|p| !p.trim().is_empty());
+            (parts.next()? == name).then(|| parts.next().unwrap_or_default().to_string())
+        })
+    };
+    Some(Keyboard {
+        layout: option("XkbLayout").filter(|l| !l.is_empty())?,
+        model: option("XkbModel").unwrap_or_default(),
+        variant: option("XkbVariant").unwrap_or_default(),
+        options: option("XkbOptions").unwrap_or_default(),
+        ..Default::default()
+    })
+}
+
+/// A console keymap's xkb equivalent (columns: console layout, xkb layout,
+/// model, variant, options; `-` for none).
+fn keyboard_from_model_map(map: &str, keymap: &str) -> Option<Keyboard> {
+    let fields: Vec<&str> = map
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .map(|l| l.split_whitespace().collect::<Vec<_>>())
+        .find(|f| f.first() == Some(&keymap))?
+        .into_iter()
+        .collect();
+    let field = |i: usize| fields.get(i).filter(|f| **f != "-").unwrap_or(&"").to_string();
+    Some(Keyboard {
+        layout: field(1),
+        model: field(2),
+        variant: field(3),
+        options: field(4),
+        ..Default::default()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn system_keyboard_files() {
+        let vconsole =
+            "# comment\nKEYMAP=jp106\nXKBLAYOUT=jp\nXKBMODEL=jp106\nXKBOPTIONS=terminate:ctrl_alt_bksp\n";
+        let k = keyboard_from_vconsole(vconsole).unwrap();
+        assert_eq!((k.layout.as_str(), k.model.as_str()), ("jp", "jp106"));
+        assert_eq!(k.options, "terminate:ctrl_alt_bksp");
+        assert!(
+            keyboard_from_vconsole("KEYMAP=jp106\n").is_none(),
+            "older systemd: no XKB keys"
+        );
+
+        let xorg = "Section \"InputClass\"\n        Identifier \"system-keyboard\"\n        Option \"XkbLayout\" \"us,jp\"\n        Option \"XkbOptions\" \"grp:alt_shift_toggle\"\nEndSection\n";
+        let k = keyboard_from_xorg(xorg).unwrap();
+        assert_eq!((k.layout.as_str(), k.model.as_str()), ("us,jp", ""));
+        assert_eq!(k.options, "grp:alt_shift_toggle");
+
+        let map = "# Generated\nus\t\t\tus\tpc105\t\t-\t\t\tterminate:ctrl_alt_bksp\njp106\t\t\tjp\tjp106\t\t-\t\tterminate:ctrl_alt_bksp\n";
+        let k = keyboard_from_model_map(map, "jp106").unwrap();
+        assert_eq!(
+            (k.layout.as_str(), k.model.as_str(), k.variant.as_str()),
+            ("jp", "jp106", "")
+        );
+        assert!(keyboard_from_model_map(map, "de").is_none());
+    }
 
     #[test]
     fn builtin_defaults_load_and_bind() {

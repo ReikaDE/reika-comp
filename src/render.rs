@@ -10,9 +10,8 @@ use smithay::{
         element::{
             AsRenderElements, Kind,
             surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
-            texture::TextureRenderElement,
         },
-        gles::{GlesRenderer, GlesTexture},
+        gles::GlesRenderer,
     },
     desktop::{layer_map_for_output, utils::send_frames_surface_tree},
     input::pointer::{CursorImageStatus, CursorImageSurfaceData},
@@ -32,7 +31,7 @@ use crate::{
 render_elements! {
     pub OutputRenderElement<=GlesRenderer>;
     Window = WindowRenderElement,
-    Cursor = TextureRenderElement<GlesTexture>,
+    Cursor = crate::cursor::CursorElement,
     Surface = WaylandSurfaceRenderElement<GlesRenderer>,
 }
 

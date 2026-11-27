@@ -136,6 +136,9 @@ pub struct Options {
     pub config: Option<reika_config::Layers>,
     /// Animations on or off, over the settings (tests turn them off).
     pub animations: Option<bool>,
+    /// Take the system's keyboard (systemd-localed) when the settings name
+    /// none (off in tests, which must not depend on the machine).
+    pub system_keyboard: bool,
     /// Socket name; `None` picks the first free `wayland-N`. Tests pass `Some("")` for no socket.
     pub socket: Option<String>,
     pub theme: Option<String>,

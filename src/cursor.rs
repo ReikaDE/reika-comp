@@ -18,15 +18,14 @@ use smithay::{
     backend::{
         allocator::Fourcc,
         renderer::{
-            element::{
-                Kind,
-                texture::{TextureBuffer, TextureRenderElement},
-            },
-            gles::{GlesRenderer, GlesTexture},
+            ImportMem,
+            element::{Element, Id, Kind, RenderElement, UnderlyingStorage},
+            gles::{GlesError, GlesFrame, GlesRenderer, GlesTexture},
+            utils::CommitCounter,
         },
     },
     input::pointer::CursorIcon,
-    utils::{Logical, Physical, Point, Size, Transform},
+    utils::{Buffer, Physical, Point, Rectangle, Scale, Size, Transform, user_data::UserDataMap},
 };
 
 /// One cursor image at one size.
@@ -42,10 +41,12 @@ pub struct CursorImage {
 }
 
 struct Loaded {
-    buffer: TextureBuffer<GlesTexture>,
-    /// Hotspot and size in logical pixels.
-    hotspot: Point<f64, Logical>,
-    size: Size<i32, Logical>,
+    id: Id,
+    texture: GlesTexture,
+    texture_size: Size<i32, Buffer>,
+    /// Hotspot and size in device pixels.
+    hotspot: Point<f64, Physical>,
+    size: Size<i32, Physical>,
 }
 
 pub struct Cursors {
@@ -167,7 +168,7 @@ impl Cursors {
         icon: CursorIcon,
         pointer: Point<f64, Physical>,
         scale: f64,
-    ) -> Option<TextureRenderElement<GlesTexture>> {
+    ) -> Option<CursorElement> {
         let device = (self.size as f64 * scale).round() as u32;
         if !self.cache.contains_key(&(icon, device)) {
             let images = self.load_images(icon).filter(|i| !i.is_empty());
@@ -179,44 +180,53 @@ impl Cursors {
                 }
                 None => vec![builtin_arrow(device)],
             };
-            let loaded = upload(renderer, &images, device, self.size);
+            let loaded = upload(renderer, &images, device);
             self.cache.insert((icon, device), loaded);
         }
         let loaded = self.cache.get(&(icon, device))?.as_ref()?;
-        let at = pointer - loaded.hotspot.to_physical(scale);
-        Some(TextureRenderElement::from_texture_buffer(
-            at,
-            &loaded.buffer,
-            None,
-            None,
-            Some(loaded.size),
-            Kind::Cursor,
-        ))
+        // Whole device pixels: a cursor between pixels is resampled and blurs.
+        let at = Point::<i32, Physical>::from((
+            (pointer.x - loaded.hotspot.x).round() as i32,
+            (pointer.y - loaded.hotspot.y).round() as i32,
+        ));
+        Some(CursorElement {
+            id: loaded.id.clone(),
+            texture: loaded.texture.clone(),
+            texture_size: loaded.texture_size,
+            geometry: Rectangle::new(at, loaded.size),
+        })
     }
 }
 
-/// Picks the image nearest the device size (preferring larger) and uploads it.
-fn upload(renderer: &mut GlesRenderer, images: &[CursorImage], device: u32, nominal: u32) -> Option<Loaded> {
+/// Picks the image nearest the device size (preferring larger) and uploads
+/// it. An image within a quarter of the device size is shown at its own
+/// pixel size, so it stays crisp (a theme with 24, 36, 48, and 60 px images
+/// has one for every common scale); a farther one is scaled to the device
+/// size rather than shown far too small or large.
+fn upload(renderer: &mut GlesRenderer, images: &[CursorImage], device: u32) -> Option<Loaded> {
     let image = images
         .iter()
         .min_by_key(|i| (i.nominal.abs_diff(device), i.nominal < device))
         .expect("at least one image");
-    let buffer = TextureBuffer::from_memory(
-        renderer,
-        &image.argb,
-        Fourcc::Argb8888,
-        (image.width as i32, image.height as i32),
-        false,
-        1,
-        Transform::Normal,
-        None,
-    )
-    .map_err(|e| tracing::warn!("cursor upload: {e:?}"))
-    .ok()?;
-    // The image was drawn for `image.nominal` pixels; shown at `nominal` logical.
-    let k = nominal as f64 / image.nominal.max(1) as f64;
+    let texture = renderer
+        .import_memory(
+            &image.argb,
+            Fourcc::Argb8888,
+            (image.width as i32, image.height as i32).into(),
+            false,
+        )
+        .map_err(|e| tracing::warn!("cursor upload: {e:?}"))
+        .ok()?;
+    let nominal = image.nominal.max(1);
+    let k = if nominal.abs_diff(device) * 4 <= device {
+        1.0
+    } else {
+        device as f64 / nominal as f64
+    };
     Some(Loaded {
-        buffer,
+        id: Id::new(),
+        texture,
+        texture_size: (image.width as i32, image.height as i32).into(),
         hotspot: (image.xhot as f64 * k, image.yhot as f64 * k).into(),
         size: (
             (image.width as f64 * k).round() as i32,
@@ -224,6 +234,72 @@ fn upload(renderer: &mut GlesRenderer, images: &[CursorImage], device: u32, nomi
         )
             .into(),
     })
+}
+
+/// A cursor image at whole device pixels (`Kind::Cursor`, so the DRM
+/// compositor may put it on a cursor plane).
+#[derive(Debug, Clone)]
+pub struct CursorElement {
+    id: Id,
+    texture: GlesTexture,
+    texture_size: Size<i32, Buffer>,
+    geometry: Rectangle<i32, Physical>,
+}
+
+impl CursorElement {
+    pub fn geometry(&self) -> Rectangle<i32, Physical> {
+        self.geometry
+    }
+}
+
+impl Element for CursorElement {
+    fn id(&self) -> &Id {
+        &self.id
+    }
+
+    fn current_commit(&self) -> CommitCounter {
+        CommitCounter::default()
+    }
+
+    fn src(&self) -> Rectangle<f64, Buffer> {
+        Rectangle::from_size(self.texture_size.to_f64())
+    }
+
+    fn geometry(&self, _scale: Scale<f64>) -> Rectangle<i32, Physical> {
+        self.geometry
+    }
+
+    fn kind(&self) -> Kind {
+        Kind::Cursor
+    }
+}
+
+impl RenderElement<GlesRenderer> for CursorElement {
+    fn draw(
+        &self,
+        frame: &mut GlesFrame<'_, '_>,
+        src: Rectangle<f64, Buffer>,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+        opaque_regions: &[Rectangle<i32, Physical>],
+        _cache: Option<&UserDataMap>,
+    ) -> Result<(), GlesError> {
+        frame.render_texture_from_to(
+            &self.texture,
+            src,
+            dst,
+            damage,
+            opaque_regions,
+            Transform::Normal,
+            1.0,
+            None,
+            &[],
+        )
+    }
+
+    fn underlying_storage(&self, _renderer: &mut GlesRenderer) -> Option<UnderlyingStorage<'_>> {
+        None
+    }
 }
 
 /// A plain arrow for systems without a cursor theme: white with a dark outline.

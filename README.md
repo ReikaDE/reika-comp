@@ -72,8 +72,9 @@ It drives the monitors of the GPU that showed the boot console
 (`REIKA_DRM_DEVICE=/dev/dri/cardN` picks another), each at its preferred
 resolution and highest refresh rate, with a scale from its pixel density,
 left to right. Ctrl+Alt+F*n* switches terminals; Ctrl+Alt+Backspace quits.
-A console login sets no keyboard layout or cursor theme: set them under
-`[keyboard]` and `[cursor]` in the settings. It refuses to start inside a
+Without a layout in the settings, the keyboard is the system's (as set
+with `localectl`). A console login sets no cursor theme: set it under
+`[cursor]` in the settings. It refuses to start inside a
 running graphical session.
 
 Inside another Wayland or X11 session the compositor opens a window:
@@ -97,7 +98,8 @@ Environment: `XCURSOR_THEME` and `XCURSOR_SIZE` (also passed to started
 programs), `REIKA_SCALE` (nested output scale), `REIKA_XKB_LAYOUT` and
 `REIKA_XKB_MODEL` (over the settings), `REIKA_CONFIG_DIR` (settings from
 `DIR/comp/config.toml`), `REIKA_THEME_DIR`,
-`REIKA_DRM_DEVICE` (the GPU for KMS),
+`REIKA_DRM_DEVICE` (the GPU for KMS), `REIKA_DRM_NO_CURSOR_PLANE=1` (draw
+the cursor into the frame instead of on the hardware cursor plane),
 `REIKA_HEADLESS_GPU=1` (headless on a hardware EGL device instead of Mesa's
 software one), `RUST_LOG`.
 

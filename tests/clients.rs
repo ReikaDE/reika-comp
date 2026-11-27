@@ -249,26 +249,77 @@ fn layer_popups_stay_on_the_output() {
 
 /// Writes an XCursor file with one solid image.
 fn write_xcursor(path: &std::path::Path, size: u32, argb: u32, hot: (u32, u32)) {
+    write_xcursor_sizes(path, &[size], argb, hot);
+}
+
+/// An XCursor file with one square image per size, all one color.
+fn write_xcursor_sizes(path: &std::path::Path, sizes: &[u32], argb: u32, hot: (u32, u32)) {
     let mut out = Vec::new();
     let le = |out: &mut Vec<u8>, v: u32| out.extend_from_slice(&v.to_le_bytes());
     // File header: magic, header size, version, table entries.
     out.extend_from_slice(b"Xcur");
     le(&mut out, 16);
     le(&mut out, 0x1_0000);
-    le(&mut out, 1);
-    // Table entry: image type, nominal size, position.
-    le(&mut out, 0xfffd_0002);
-    le(&mut out, size);
-    le(&mut out, 28);
-    // Image chunk: header size, type, size, version, width, height, hotspot, delay.
-    for v in [36, 0xfffd_0002, size, 1, size, size, hot.0, hot.1, 0] {
-        le(&mut out, v);
+    le(&mut out, sizes.len() as u32);
+    // Table entries: image type, nominal size, position.
+    let mut position = 16 + 12 * sizes.len() as u32;
+    for &size in sizes {
+        le(&mut out, 0xfffd_0002);
+        le(&mut out, size);
+        le(&mut out, position);
+        position += 36 + size * size * 4;
     }
-    for _ in 0..size * size {
-        le(&mut out, argb);
+    for &size in sizes {
+        // Image chunk: header size, type, size, version, width, height, hotspot, delay.
+        for v in [36, 0xfffd_0002, size, 1, size, size, hot.0, hot.1, 0] {
+            le(&mut out, v);
+        }
+        for _ in 0..size * size {
+            le(&mut out, argb);
+        }
     }
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, out).unwrap();
+}
+
+/// First console run: the cursor was blurry at a fractional scale. An image
+/// close to the device size is drawn at its own pixel size, at whole pixels.
+#[test]
+fn cursor_images_are_drawn_at_their_own_pixel_size() {
+    let dir = tempfile::tempdir().unwrap();
+    write_xcursor_sizes(
+        &dir.path().join("red/cursors/default"),
+        &[24, 40],
+        0xffff_0000,
+        (0, 0),
+    );
+    let options = Options {
+        cursor_theme: Some("red".into()),
+        cursor_size: Some(24),
+        cursor_path: Some(dir.path().to_path_buf()),
+        ..Default::default()
+    };
+    // Scale 1.5: 36 device pixels wanted; the 40 px image is close enough.
+    let mut f = Fixture::with_options(&["2880x1620*1.5"], options);
+    f.move_pointer(500.3, 500.3);
+    f.render();
+    let shot = f
+        .state
+        .backend
+        .headless()
+        .unwrap()
+        .snapshot("HEADLESS-1")
+        .unwrap();
+    let (x, y) = (750, 750); // 500.3 × 1.5 = 750.45, rounded
+    assert_eq!(shot.pixel(x, y), 0xffff_0000, "starts at a whole pixel");
+    assert_ne!(shot.pixel(x - 1, y), 0xffff_0000);
+    assert_eq!(
+        shot.pixel(x + 39, y + 39),
+        0xffff_0000,
+        "40 px, the image's own size"
+    );
+    assert_ne!(shot.pixel(x + 40, y), 0xffff_0000);
+    assert_ne!(shot.pixel(x, y + 40), 0xffff_0000);
 }
 
 /// Lesson: XCursor pixels uploaded in the wrong byte order made a red cursor blue.

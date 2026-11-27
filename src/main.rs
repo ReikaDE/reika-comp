@@ -54,7 +54,10 @@ fn parse_args() -> Result<Args, String> {
         screenshot: None,
         script: None,
         xwayland: true,
-        options: Options::default(),
+        options: Options {
+            system_keyboard: true,
+            ..Options::default()
+        },
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {

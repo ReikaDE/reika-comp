@@ -21,7 +21,12 @@
 //!   does not stay (previous attempt: a monitor stayed in HDR).
 //! - **Leaving:** the DRM device is dropped before the session, so the
 //!   display state is restored (changed properties only, fork patch) and DRM
-//!   master is released before the terminal comes back.
+//!   master is released before the terminal comes back. The restore brings
+//!   back whatever the previous program left, HDR signaling included (KWin
+//!   leaves its HDR state to the text console); so afterwards every monitor
+//!   is set to SDR again, which a text console always is (first console run).
+//! - `REIKA_DRM_NO_CURSOR_PLANE=1` draws the cursor into the frame instead
+//!   of on the hardware cursor plane (diagnosis).
 
 use std::{collections::HashMap, path::Path, time::Duration};
 
@@ -84,6 +89,7 @@ type KmsOutput = DrmOutput<GbmAllocator<DrmDeviceFd>, GbmFramebufferExporter<Drm
 struct Surface {
     output: Output,
     drm_output: KmsOutput,
+    connector: connector::Handle,
     mode: smithay::reexports::drm::control::Mode,
     global: GlobalId,
     /// A frame is on its way to the screen; the next waits for its vblank.
@@ -111,7 +117,56 @@ pub struct KmsBackend {
     libinput: Libinput,
     primary: DrmNode,
     active: bool,
+    frame_flags: FrameFlags,
+    /// The GPU, kept to set SDR after the DRM device has restored its state.
+    drm_fd: Option<DrmDeviceFd>,
     session: LibSeatSession,
+}
+
+impl Drop for KmsBackend {
+    fn drop(&mut self) {
+        let connectors: Vec<connector::Handle> = self
+            .device
+            .as_ref()
+            .map(|d| d.surfaces.values().map(|s| s.connector).collect())
+            .unwrap_or_default();
+        // Restores the state from before Reika (fork: changed properties only).
+        drop(self.device.take());
+        if self.active
+            && let Some(fd) = &self.drm_fd
+        {
+            leave_in_sdr(fd, &connectors);
+        }
+    }
+}
+
+/// Sets SDR signaling on the connectors that are not in it, with a modeset.
+fn leave_in_sdr(fd: &DrmDeviceFd, connectors: &[connector::Handle]) {
+    use smithay::reexports::drm::control::{AtomicCommitFlags, Device as _, atomic::AtomicModeReq};
+    let mut req = AtomicModeReq::new();
+    let mut any = false;
+    for &conn in connectors {
+        if let Some(default) = enum_value(fd, conn, "Colorspace", "Default")
+            && let Some((prop, current)) = property(fd, conn, "Colorspace")
+            && current != default
+        {
+            req.add_property(conn, prop, property::Value::UnsignedRange(default));
+            any = true;
+        }
+        if let Some((prop, current)) = property(fd, conn, "HDR_OUTPUT_METADATA")
+            && current != 0
+        {
+            req.add_property(conn, prop, property::Value::Blob(0));
+            any = true;
+        }
+    }
+    if !any {
+        return;
+    }
+    match fd.atomic_commit(AtomicCommitFlags::ALLOW_MODESET, req) {
+        Ok(()) => tracing::info!("monitors left in SDR for the console"),
+        Err(e) => tracing::warn!("leaving the monitors in SDR: {e}"),
+    }
 }
 
 impl KmsBackend {
@@ -191,11 +246,18 @@ pub fn init(
         .udev_assign_seat(&seat)
         .map_err(|_| "libinput could not take the seat's input devices")?;
 
+    let mut frame_flags = FrameFlags::DEFAULT;
+    if std::env::var_os("REIKA_DRM_NO_CURSOR_PLANE").is_some_and(|v| v != "0") {
+        tracing::info!("cursor drawn into the frame, not on the cursor plane");
+        frame_flags.remove(FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT);
+    }
     state.backend = Backend::Kms(Box::new(KmsBackend {
         device: None,
         libinput: libinput.clone(),
         primary,
         active: true,
+        frame_flags,
+        drm_fd: None,
         session,
     }));
 
@@ -310,8 +372,9 @@ fn device_added(state: &mut Reika, node: DrmNode, path: &Path) {
             return;
         }
     };
-    let result = (|| -> Result<(Device, Option<DrmNode>), Box<dyn std::error::Error>> {
+    let result = (|| -> Result<(Device, Option<DrmNode>, DrmDeviceFd), Box<dyn std::error::Error>> {
         let (drm, notifier) = DrmDevice::new(fd.clone(), true)?;
+        let kept_fd = fd.clone();
         let gbm = GbmDevice::new(fd)?;
         // Safety: the display lives as long as the renderer that uses it.
         let display = unsafe { EGLDisplay::new(gbm.clone())? };
@@ -347,9 +410,10 @@ fn device_added(state: &mut Reika, node: DrmNode, path: &Path) {
                 token,
             },
             render_node,
+            kept_fd,
         ))
     })();
-    let (mut device, render_node) = match result {
+    let (mut device, render_node, kept_fd) = match result {
         Ok(d) => d,
         Err(e) => {
             tracing::error!(%node, "setting up the GPU: {e}");
@@ -377,6 +441,7 @@ fn device_added(state: &mut Reika, node: DrmNode, path: &Path) {
     device.node = node;
     if let Some(b) = kms(state) {
         b.device = Some(device);
+        b.drm_fd = Some(kept_fd);
     }
     device_changed(state, node);
 }
@@ -524,7 +589,11 @@ fn connector_connected(state: &mut Reika, connector: connector::Info, crtc: crtc
         .unwrap_or_else(|| "Unknown".into());
     let serial = info.as_ref().and_then(|i| i.serial()).unwrap_or_default();
     let (width_mm, height_mm) = connector.size().unwrap_or((0, 0));
-    let scale = default_scale(mode.size().0, width_mm);
+    let internal = matches!(
+        connector.interface(),
+        connector::Interface::EmbeddedDisplayPort | connector::Interface::LVDS | connector::Interface::DSI
+    );
+    let scale = default_scale(mode.size().0, width_mm, internal);
 
     let output = Output::new(
         name.clone(),
@@ -598,6 +667,7 @@ fn connector_connected(state: &mut Reika, connector: connector::Info, crtc: crtc
         Surface {
             output: output.clone(),
             drm_output,
+            connector: connector.handle(),
             mode,
             global,
             pending: false,
@@ -692,11 +762,20 @@ fn property_value(
     conn: connector::Handle,
     name: &str,
 ) -> Option<u64> {
+    property(drm, conn, name).map(|(_, v)| v)
+}
+
+/// A connector property's handle and current raw value.
+fn property(
+    drm: &impl smithay::reexports::drm::control::Device,
+    conn: connector::Handle,
+    name: &str,
+) -> Option<(property::Handle, u64)> {
     let props = drm.get_properties(conn).ok()?;
     let (handles, values) = props.as_props_and_values();
     handles.iter().zip(values).find_map(|(h, v)| {
         let info = drm.get_property(*h).ok()?;
-        (info.name().to_str() == Ok(name)).then_some(*v)
+        (info.name().to_str() == Ok(name)).then_some((*h, *v))
     })
 }
 
@@ -771,7 +850,7 @@ fn render_one(state: &mut Reika, b: &mut KmsBackend, crtc: crtc::Handle) {
     let elements = render::output_elements(state, &mut device.renderer, &surface.output);
     let result = surface
         .drm_output
-        .render_frame(&mut device.renderer, &elements, clear, FrameFlags::DEFAULT)
+        .render_frame(&mut device.renderer, &elements, clear, b.frame_flags)
         .map_err(|e| format!("{e:?}"))
         .and_then(|frame| {
             if frame.is_empty {
