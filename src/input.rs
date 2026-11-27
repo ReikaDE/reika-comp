@@ -41,6 +41,14 @@ impl Reika {
             InputEvent::Keyboard { event } => {
                 self.keyboard_key(event.key_code(), event.state(), Event::time(&event))
             }
+            InputEvent::PointerMotion { event } => {
+                // Mice and touchpads: accelerated motion, kept on the outputs.
+                let pointer = self.seat.get_pointer().expect("pointer");
+                let pos =
+                    pointer.current_location() + smithay::backend::input::PointerMotionEvent::delta(&event);
+                let pos = crate::backend::kms::clamp_to_outputs(self, pos);
+                self.pointer_motion_to(pos, Event::time(&event));
+            }
             InputEvent::PointerMotionAbsolute { event } => {
                 let Some(output) = self.space.outputs().next().cloned() else {
                     return;
@@ -87,6 +95,14 @@ impl Reika {
                     return FilterResult::Intercept(None);
                 }
                 return FilterResult::Forward;
+            }
+            // Ctrl+Alt+F1 to F12 switch virtual terminals before any binding,
+            // so a console is always reachable.
+            let raw = handle.modified_sym().raw();
+            if (Keysym::XF86_Switch_VT_1.raw()..=Keysym::XF86_Switch_VT_12.raw()).contains(&raw) {
+                data.suppressed_keys.push(code);
+                let vt = (raw - Keysym::XF86_Switch_VT_1.raw() + 1) as i32;
+                return FilterResult::Intercept(Some(Action::SwitchVt(vt)));
             }
             data.meta_tap = is_meta && !held.ctrl && !held.alt && !held.shift;
             match data.bindings.get(held, sym) {
@@ -159,6 +175,7 @@ impl Reika {
                 }
             }
             Action::Spawn(command) => self.spawn(&command),
+            Action::SwitchVt(vt) => self.backend.change_vt(vt),
             Action::Desktop(index) => self.switch_desktop(index),
             Action::DesktopStep { forward } => {
                 if let Some(index) = self.desk_step(forward) {

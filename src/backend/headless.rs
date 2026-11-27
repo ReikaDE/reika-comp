@@ -217,6 +217,20 @@ pub fn init(state: &mut Reika, specs: &[OutputSpec]) -> Result<(), Box<dyn std::
     Ok(())
 }
 
+/// Takes an output away, as unplugging a monitor does (tests).
+pub fn remove_output(state: &mut Reika, name: &str) {
+    let Backend::Headless(b) = &mut state.backend else {
+        return;
+    };
+    let Some(index) = b.outputs.iter().position(|o| o.output.name() == name) else {
+        return;
+    };
+    let output = b.outputs.remove(index).output;
+    output.leave_all();
+    state.space.unmap_output(&output);
+    state.outputs_changed();
+}
+
 /// Renders every output whose contents changed and sends frame callbacks.
 /// Tests call this directly; `run_timer` calls it at the refresh rate.
 pub fn render(state: &mut Reika) {

@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Backends: winit (nested development), headless (automated tests), and KMS
-//! (Phase 1 M4).
+//! (the hardware, from a text console).
 
 pub mod headless;
+pub mod kms;
+pub mod modes;
 pub mod winit;
 
 use smithay::backend::allocator::dmabuf::Dmabuf;
@@ -15,20 +17,41 @@ pub enum Backend {
     None,
     Winit(Box<winit::WinitBackend>),
     Headless(Box<headless::HeadlessBackend>),
+    Kms(Box<kms::KmsBackend>),
 }
 
 impl Backend {
-    pub fn schedule_redraw(&mut self) {
+    /// Asks for a new frame. True when the backend took the request (KMS
+    /// marks its outputs); the others render while `needs_redraw` is set.
+    pub fn schedule_redraw(
+        &mut self,
+        handle: &smithay::reexports::calloop::LoopHandle<'static, crate::Reika>,
+    ) -> bool {
         match self {
-            Backend::Winit(b) => b.schedule_redraw(),
+            Backend::Winit(b) => {
+                b.schedule_redraw();
+                false
+            }
+            Backend::Kms(b) => {
+                b.schedule_redraw(handle);
+                true
+            }
             // The headless timer (or a test) renders when `needs_redraw` is set.
-            Backend::Headless(_) | Backend::None => {}
+            Backend::Headless(_) | Backend::None => false,
+        }
+    }
+
+    /// Ctrl+Alt+F*n*: only on the console.
+    pub fn change_vt(&mut self, vt: i32) {
+        if let Backend::Kms(b) = self {
+            b.change_vt(vt);
         }
     }
 
     pub fn import_dmabuf(&mut self, dmabuf: &Dmabuf) -> bool {
         match self {
             Backend::Winit(b) => b.import_dmabuf(dmabuf),
+            Backend::Kms(b) => b.import_dmabuf(dmabuf),
             Backend::Headless(_) | Backend::None => false,
         }
     }

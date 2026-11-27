@@ -11,6 +11,7 @@ repository = "https://github.com/ReikaDE/reika-comp"
 [workspace.dependencies]
 # Every crate uses ReikaDE/smithay at the revision in reika-epoch/pins.env.
 smithay = { git = "https://github.com/ReikaDE/smithay", rev = "414e01dce28bbdf62625a9a9fa413005c4932dae", default-features = false }
+smithay-drm-extras = { git = "https://github.com/ReikaDE/smithay", rev = "414e01dce28bbdf62625a9a9fa413005c4932dae" }
 
 [package]
 name = "reika-comp"
@@ -23,6 +24,7 @@ repository.workspace = true
 [dependencies]
 png = "0.18"
 reika-config = { path = "config" }
+smithay-drm-extras.workspace = true
 cosmic-text = "0.19"
 serde = { version = "1", features = ["derive"] }
 tiny-skia = "0.11"
@@ -36,6 +38,10 @@ workspace = true
 features = [
     "backend_winit",
     "backend_drm",
+    "backend_gbm",
+    "backend_libinput",
+    "backend_session_libseat",
+    "backend_udev",
     "backend_egl",
     "renderer_gl",
     "desktop",

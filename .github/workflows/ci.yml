@@ -9,7 +9,7 @@ jobs:
     uses: ReikaDE/reika-epoch/.github/workflows/rust.yml@main
     with:
       # XWayland tests start a real Xwayland; X11 windows have titles, which
-      # need a font.
-      system-packages: xorg-xwayland ttf-dejavu
+      # need a font; the KMS backend reads monitor names with libdisplay-info.
+      system-packages: xorg-xwayland ttf-dejavu libdisplay-info
   reuse:
     uses: ReikaDE/reika-epoch/.github/workflows/reuse.yml@main

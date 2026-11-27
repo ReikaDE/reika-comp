@@ -346,8 +346,8 @@ impl Reika {
             self.needs_redraw = true;
         }
         self.focus_order.retain(|w| w.alive());
-        if self.needs_redraw {
-            self.backend.schedule_redraw();
+        if self.needs_redraw && self.backend.schedule_redraw(&self.loop_handle) {
+            self.needs_redraw = false;
         }
         if let Err(e) = self.display_handle.flush_clients() {
             tracing::warn!("flushing clients: {e}");

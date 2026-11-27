@@ -14,7 +14,7 @@ const USAGE: &str = "\
 Usage: reika-comp [OPTIONS]
 
 Options:
-  --backend winit|headless   Backend (default: winit inside another session)
+  --backend winit|headless|kms  Backend (default: winit inside another session, kms on a console)
   --output SPEC              Headless output, WIDTHxHEIGHT[@HZ][*SCALE][+X,Y]; repeatable
   --socket NAME              Wayland socket name (default: first free wayland-N)
   --theme ID                 Theme ID, over the settings
@@ -127,10 +127,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             backend::headless::init(&mut state, &outputs)?;
             backend::headless::run_timer(&event_loop.handle(), &outputs);
         }
-        "kms" => return Err(
-            "the KMS backend arrives in Phase 1 M4; run inside another session or pass --backend headless"
-                .into(),
-        ),
+        "kms" => {
+            // Never take the hardware from a running desktop.
+            if nested {
+                return Err(
+                    "another graphical session is running here (WAYLAND_DISPLAY or DISPLAY is set); \
+                     run Reika from a text console (Ctrl+Alt+F3)"
+                        .into(),
+                );
+            }
+            backend::kms::init(&mut event_loop, &mut state)?
+        }
         other => return Err(format!("unknown backend {other:?}").into()),
     }
 

@@ -1,0 +1,831 @@
+// SPDX-FileCopyrightText: 2026 ReikaDE contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! KMS backend: Reika on the hardware, from a text console.
+//!
+//! - **Session:** libseat (through logind or seatd) opens the GPU and input
+//!   devices without root, and pauses the compositor while another virtual
+//!   terminal is shown. Ctrl+Alt+F1 to F12 always switch terminals.
+//! - **Displays:** the primary GPU (the one that showed the boot console, or
+//!   `REIKA_DRM_DEVICE`) drives its connected outputs through Smithay's DRM
+//!   output manager, rendering with GLES on GBM. Outputs of other GPUs are
+//!   logged and not driven yet.
+//! - **Frames:** an output renders when something changed and its previous
+//!   frame has been shown, 60 % into the next refresh, so clients get the
+//!   first part of the frame to draw.
+//! - **Outputs** come and go with udev events; every device change checks
+//!   the connected outputs again, so a mode list that arrives late (after a
+//!   replug, previous attempt) still gets the right mode.
+//! - **Signaling:** each output is set to SDR (`Colorspace` default, no HDR
+//!   metadata) and VRR off explicitly, so a state left by an earlier session
+//!   does not stay (previous attempt: a monitor stayed in HDR).
+//! - **Leaving:** the DRM device is dropped before the session, so the
+//!   display state is restored (changed properties only, fork patch) and DRM
+//!   master is released before the terminal comes back.
+
+use std::{collections::HashMap, path::Path, time::Duration};
+
+use smithay::{
+    backend::{
+        SwapBuffersError,
+        allocator::{
+            Fourcc,
+            dmabuf::Dmabuf,
+            gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
+        },
+        drm::{
+            DrmDevice, DrmDeviceFd, DrmEvent, DrmNode, NodeType,
+            compositor::FrameFlags,
+            exporter::gbm::GbmFramebufferExporter,
+            output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements},
+        },
+        egl::{EGLContext, EGLDevice, EGLDisplay},
+        input::InputEvent,
+        libinput::{LibinputInputBackend, LibinputSessionInterface},
+        renderer::{ImportDma, ImportMemWl, gles::GlesRenderer},
+        session::{Event as SessionEvent, Session, libseat::LibSeatSession},
+        udev::{UdevBackend, UdevEvent, all_gpus, primary_gpu},
+    },
+    output::{Mode as WlMode, Output, PhysicalProperties, Scale},
+    reexports::{
+        calloop::{
+            EventLoop, RegistrationToken,
+            timer::{TimeoutAction, Timer},
+        },
+        drm::control::{ModeTypeFlags, connector, crtc, property},
+        input::{DeviceCapability, Libinput},
+        rustix::fs::OFlags,
+        wayland_server::backend::GlobalId,
+    },
+    utils::{DeviceFd, Transform},
+    wayland::dmabuf::DmabufFeedbackBuilder,
+};
+use smithay_drm_extras::{
+    display_info,
+    drm_scanner::{DrmScanEvent, DrmScanner},
+};
+
+use super::{
+    Backend,
+    modes::{ModeInfo, choose_mode, default_scale},
+};
+use crate::{
+    render::{self, OutputRenderElement},
+    state::Reika,
+};
+
+/// 8-bit scanout until the color pipeline (M6).
+const FORMATS: &[Fourcc] = &[Fourcc::Abgr8888, Fourcc::Argb8888];
+
+type Manager =
+    DrmOutputManager<GbmAllocator<DrmDeviceFd>, GbmFramebufferExporter<DrmDeviceFd>, (), DrmDeviceFd>;
+type KmsOutput = DrmOutput<GbmAllocator<DrmDeviceFd>, GbmFramebufferExporter<DrmDeviceFd>, (), DrmDeviceFd>;
+
+struct Surface {
+    output: Output,
+    drm_output: KmsOutput,
+    mode: smithay::reexports::drm::control::Mode,
+    global: GlobalId,
+    /// A frame is on its way to the screen; the next waits for its vblank.
+    pending: bool,
+    /// Something changed since the last frame.
+    dirty: bool,
+    /// A render is already scheduled.
+    timer: Option<RegistrationToken>,
+}
+
+struct Device {
+    node: DrmNode,
+    // Dropped before the GBM device and fd they use.
+    surfaces: HashMap<crtc::Handle, Surface>,
+    renderer: GlesRenderer,
+    manager: Manager,
+    scanner: DrmScanner,
+    token: RegistrationToken,
+}
+
+pub struct KmsBackend {
+    // Field order is drop order: outputs and the DRM device (which restores
+    // the display state) go before the session that holds DRM master.
+    device: Option<Device>,
+    libinput: Libinput,
+    primary: DrmNode,
+    active: bool,
+    session: LibSeatSession,
+}
+
+impl KmsBackend {
+    /// Marks every output for a new frame and starts the ones that are idle.
+    pub fn schedule_redraw(&mut self, handle: &smithay::reexports::calloop::LoopHandle<'static, Reika>) {
+        let Some(device) = &mut self.device else { return };
+        for (crtc, surface) in &mut device.surfaces {
+            surface.dirty = true;
+            if !surface.pending && surface.timer.is_none() && self.active {
+                surface.timer = schedule(handle, *crtc, Duration::ZERO);
+            }
+        }
+    }
+
+    pub fn import_dmabuf(&mut self, dmabuf: &Dmabuf) -> bool {
+        self.device
+            .as_mut()
+            .is_some_and(|d| d.renderer.import_dmabuf(dmabuf, None).is_ok())
+    }
+
+    /// Ctrl+Alt+F*n*.
+    pub fn change_vt(&mut self, vt: i32) {
+        tracing::info!(vt, "switching virtual terminal");
+        if let Err(e) = self.session.change_vt(vt) {
+            tracing::warn!(vt, "switching virtual terminal: {e}");
+        }
+    }
+}
+
+fn schedule(
+    handle: &smithay::reexports::calloop::LoopHandle<'static, Reika>,
+    crtc: crtc::Handle,
+    delay: Duration,
+) -> Option<RegistrationToken> {
+    handle
+        .insert_source(Timer::from_duration(delay), move |_, _, state| {
+            render_surface(state, crtc);
+            TimeoutAction::Drop
+        })
+        .ok()
+}
+
+/// Starts the session, the primary GPU's outputs, and libinput.
+pub fn init(
+    event_loop: &mut EventLoop<'static, Reika>,
+    state: &mut Reika,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (session, notifier) = LibSeatSession::new()
+        .map_err(|e| format!("no session to take over ({e}); run Reika from a text console (Ctrl+Alt+F3)"))?;
+    if !session.is_active() {
+        return Err("the session is not active; run Reika from a text console (Ctrl+Alt+F3)".into());
+    }
+    let seat = session.seat();
+    tracing::info!(seat, "session");
+
+    let primary = match std::env::var("REIKA_DRM_DEVICE") {
+        Ok(path) => DrmNode::from_path(path)?,
+        Err(_) => primary_gpu(&seat)?
+            .and_then(|p| DrmNode::from_path(p).ok())
+            .or_else(|| {
+                all_gpus(&seat)
+                    .ok()?
+                    .into_iter()
+                    .find_map(|p| DrmNode::from_path(p).ok())
+            })
+            .ok_or("no GPU found")?,
+    };
+    let primary = primary
+        .node_with_type(NodeType::Primary)
+        .and_then(Result::ok)
+        .unwrap_or(primary);
+    tracing::info!(%primary, "primary GPU");
+
+    let mut libinput =
+        Libinput::new_with_udev::<LibinputSessionInterface<LibSeatSession>>(session.clone().into());
+    libinput
+        .udev_assign_seat(&seat)
+        .map_err(|_| "libinput could not take the seat's input devices")?;
+
+    state.backend = Backend::Kms(Box::new(KmsBackend {
+        device: None,
+        libinput: libinput.clone(),
+        primary,
+        active: true,
+        session,
+    }));
+
+    let udev = UdevBackend::new(&seat)?;
+    for (device_id, path) in udev.device_list() {
+        match DrmNode::from_dev_id(device_id) {
+            Ok(node) => device_added(state, node, path),
+            Err(e) => tracing::warn!(device_id, "DRM node: {e}"),
+        }
+    }
+    if kms(state).is_some_and(|b| b.device.is_none()) {
+        return Err(format!("could not use the primary GPU {primary}").into());
+    }
+
+    let handle = event_loop.handle();
+    handle.insert_source(udev, |event, _, state| match event {
+        UdevEvent::Added { device_id, path } => {
+            if let Ok(node) = DrmNode::from_dev_id(device_id) {
+                device_added(state, node, &path);
+            }
+        }
+        UdevEvent::Changed { device_id } => {
+            if let Ok(node) = DrmNode::from_dev_id(device_id) {
+                device_changed(state, node);
+            }
+        }
+        UdevEvent::Removed { device_id } => {
+            if let Ok(node) = DrmNode::from_dev_id(device_id) {
+                device_removed(state, node);
+            }
+        }
+    })?;
+
+    handle.insert_source(LibinputInputBackend::new(libinput), |mut event, _, state| {
+        if let InputEvent::DeviceAdded { device } = &mut event {
+            configure_input_device(device);
+        }
+        state.process_input_event(event);
+    })?;
+
+    handle.insert_source(notifier, |event, _, state| match event {
+        SessionEvent::PauseSession => {
+            tracing::info!("session paused (another virtual terminal)");
+            let Some(b) = kms(state) else { return };
+            b.active = false;
+            b.libinput.suspend();
+            if let Some(device) = &mut b.device {
+                device.manager.pause();
+                for surface in device.surfaces.values_mut() {
+                    surface.pending = false;
+                }
+            }
+        }
+        SessionEvent::ActivateSession => {
+            tracing::info!("session active again");
+            let handle = state.loop_handle.clone();
+            let Some(b) = kms(state) else { return };
+            b.active = true;
+            if let Err(e) = b.libinput.resume() {
+                tracing::warn!("resuming input: {e:?}");
+            }
+            if let Some(device) = &mut b.device
+                && let Err(e) = device.manager.lock().activate(false)
+            {
+                tracing::error!("activating the display again: {e}");
+            }
+            b.schedule_redraw(&handle);
+        }
+    })?;
+
+    Ok(())
+}
+
+fn kms(state: &mut Reika) -> Option<&mut KmsBackend> {
+    match &mut state.backend {
+        Backend::Kms(b) => Some(b),
+        _ => None,
+    }
+}
+
+/// Tap to click on touchpads (the design's default); everything else as libinput has it.
+fn configure_input_device(device: &mut smithay::reexports::input::Device) {
+    if device.config_tap_finger_count() > 0 {
+        let _ = device.config_tap_set_enabled(true);
+    }
+    tracing::info!(
+        name = %device.name(),
+        keyboard = device.has_capability(DeviceCapability::Keyboard),
+        pointer = device.has_capability(DeviceCapability::Pointer),
+        touch = device.has_capability(DeviceCapability::Touch),
+        "input device"
+    );
+}
+
+fn device_added(state: &mut Reika, node: DrmNode, path: &Path) {
+    let Some(b) = kms(state) else { return };
+    let is_primary = node.dev_id() == b.primary.dev_id();
+    if !is_primary {
+        tracing::info!(%node, "another GPU; its outputs are not driven yet");
+        return;
+    }
+    if b.device.is_some() {
+        return;
+    }
+    let fd = match b.session.open(
+        path,
+        OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK,
+    ) {
+        Ok(fd) => DrmDeviceFd::new(DeviceFd::from(fd)),
+        Err(e) => {
+            tracing::error!(%node, "opening the GPU: {e}");
+            return;
+        }
+    };
+    let result = (|| -> Result<(Device, Option<DrmNode>), Box<dyn std::error::Error>> {
+        let (drm, notifier) = DrmDevice::new(fd.clone(), true)?;
+        let gbm = GbmDevice::new(fd)?;
+        // Safety: the display lives as long as the renderer that uses it.
+        let display = unsafe { EGLDisplay::new(gbm.clone())? };
+        let render_node = EGLDevice::device_for_display(&display)
+            .ok()
+            .and_then(|d| d.try_get_render_node().ok().flatten());
+        let context = EGLContext::new(&display)?;
+        let renderer = unsafe { GlesRenderer::new(context)? };
+        let allocator = GbmAllocator::new(gbm.clone(), GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT);
+        let exporter = GbmFramebufferExporter::new(gbm.clone(), render_node.into());
+        let render_formats = renderer.egl_context().dmabuf_render_formats().clone();
+        let manager = DrmOutputManager::new(
+            drm,
+            allocator,
+            exporter,
+            Some(gbm),
+            FORMATS.iter().copied(),
+            render_formats,
+        );
+        let token = state
+            .loop_handle
+            .insert_source(notifier, move |event, _, state| match event {
+                DrmEvent::VBlank(crtc) => vblank(state, crtc),
+                DrmEvent::Error(e) => tracing::error!("DRM: {e}"),
+            })?;
+        Ok((
+            Device {
+                node,
+                surfaces: HashMap::new(),
+                renderer,
+                manager,
+                scanner: DrmScanner::new(),
+                token,
+            },
+            render_node,
+        ))
+    })();
+    let (mut device, render_node) = match result {
+        Ok(d) => d,
+        Err(e) => {
+            tracing::error!(%node, "setting up the GPU: {e}");
+            return;
+        }
+    };
+
+    // linux-dmabuf with the render node's formats.
+    let formats = device.renderer.dmabuf_formats();
+    match render_node.map(|n| DmabufFeedbackBuilder::new(n.dev_id(), formats.clone()).build()) {
+        Some(Ok(feedback)) => {
+            state
+                .dmabuf_state
+                .create_global_with_default_feedback::<Reika>(&state.display_handle, &feedback);
+        }
+        _ => {
+            state
+                .dmabuf_state
+                .create_global::<Reika>(&state.display_handle, formats);
+        }
+    }
+    let shm = device.renderer.shm_formats();
+    state.shm_state.update_formats(shm);
+    tracing::info!(%node, render_node = ?render_node, "GPU ready");
+    device.node = node;
+    if let Some(b) = kms(state) {
+        b.device = Some(device);
+    }
+    device_changed(state, node);
+}
+
+fn device_changed(state: &mut Reika, node: DrmNode) {
+    let Some(b) = kms(state) else { return };
+    let Some(device) = b.device.as_mut().filter(|d| d.node == node) else {
+        return;
+    };
+    let events = match device.scanner.scan_connectors(device.manager.device()) {
+        Ok(result) => result.into_iter().collect::<Vec<_>>(),
+        Err(e) => {
+            tracing::warn!("scanning connectors: {e}");
+            return;
+        }
+    };
+    for event in events {
+        match event {
+            DrmScanEvent::Connected {
+                connector,
+                crtc: Some(crtc),
+            } => connector_connected(state, connector, crtc),
+            DrmScanEvent::Disconnected {
+                connector,
+                crtc: Some(crtc),
+            } => connector_disconnected(state, &connector, crtc),
+            DrmScanEvent::Changed {
+                connector,
+                crtc: Some(crtc),
+            } => connector_changed(state, &connector, crtc),
+            DrmScanEvent::Connected {
+                connector,
+                crtc: None,
+            } => {
+                tracing::warn!(
+                    connector = connector_name(&connector),
+                    "no CRTC left for this output"
+                );
+            }
+            _ => {}
+        }
+    }
+    // Every change checks connected outputs again: the kernel may list the
+    // preferred mode only after it reported the connection (previous attempt).
+    let connected: Vec<(connector::Info, crtc::Handle)> = kms(state)
+        .and_then(|b| b.device.as_ref())
+        .map(|d| {
+            d.scanner
+                .crtcs()
+                .map(|(info, crtc)| (info.clone(), crtc))
+                .collect()
+        })
+        .unwrap_or_default();
+    for (connector, crtc) in connected {
+        connector_changed(state, &connector, crtc);
+    }
+    state.outputs_changed();
+}
+
+fn device_removed(state: &mut Reika, node: DrmNode) {
+    let Some(b) = kms(state) else { return };
+    if b.device.as_ref().is_none_or(|d| d.node != node) {
+        return;
+    }
+    let crtcs: Vec<(connector::Info, crtc::Handle)> = b
+        .device
+        .as_ref()
+        .map(|d| d.scanner.crtcs().map(|(i, c)| (i.clone(), c)).collect())
+        .unwrap_or_default();
+    for (connector, crtc) in crtcs {
+        connector_disconnected(state, &connector, crtc);
+    }
+    let handle = state.loop_handle.clone();
+    if let Some(device) = kms(state).and_then(|b| b.device.take()) {
+        handle.remove(device.token);
+    }
+    tracing::warn!(%node, "the primary GPU went away");
+    state.outputs_changed();
+}
+
+fn connector_name(connector: &connector::Info) -> String {
+    format!("{}-{}", connector.interface().as_str(), connector.interface_id())
+}
+
+fn mode_infos(connector: &connector::Info) -> Vec<ModeInfo> {
+    connector
+        .modes()
+        .iter()
+        .map(|m| {
+            let (width, height) = m.size();
+            ModeInfo {
+                width,
+                height,
+                refresh: m.vrefresh() * 1000,
+                preferred: m.mode_type().contains(ModeTypeFlags::PREFERRED),
+            }
+        })
+        .collect()
+}
+
+/// The mode for a connector, refined by the exact refresh rate (vrefresh is
+/// whole hertz; 359.98 and 360.00 Hz can both exist).
+fn best_mode(connector: &connector::Info) -> Option<smithay::reexports::drm::control::Mode> {
+    let index = choose_mode(&mode_infos(connector))?;
+    let chosen = connector.modes()[index];
+    connector
+        .modes()
+        .iter()
+        .filter(|m| m.size() == chosen.size() && m.vrefresh() == chosen.vrefresh())
+        .max_by_key(|m| WlMode::from(**m).refresh)
+        .copied()
+}
+
+fn connector_connected(state: &mut Reika, connector: connector::Info, crtc: crtc::Handle) {
+    let name = connector_name(&connector);
+    let Some(mode) = best_mode(&connector) else {
+        tracing::warn!(connector = name, "no modes; waiting for the monitor to list them");
+        return;
+    };
+    let dh = state.display_handle.clone();
+    let next_x = state
+        .space
+        .outputs()
+        .filter_map(|o| state.space.output_geometry(o))
+        .map(|g| g.loc.x + g.size.w)
+        .max()
+        .unwrap_or(0);
+    let Some(b) = kms(state) else { return };
+    let Some(device) = b.device.as_mut() else { return };
+    let drm = device.manager.device();
+
+    let non_desktop = property_value(drm, connector.handle(), "non-desktop").is_some_and(|v| v != 0);
+    if non_desktop {
+        tracing::info!(connector = name, "a non-desktop display (a headset); not used");
+        return;
+    }
+    let info = display_info::for_connector(drm, connector.handle());
+    let make = info
+        .as_ref()
+        .and_then(|i| i.make())
+        .unwrap_or_else(|| "Unknown".into());
+    let model = info
+        .as_ref()
+        .and_then(|i| i.model())
+        .unwrap_or_else(|| "Unknown".into());
+    let serial = info.as_ref().and_then(|i| i.serial()).unwrap_or_default();
+    let (width_mm, height_mm) = connector.size().unwrap_or((0, 0));
+    let scale = default_scale(mode.size().0, width_mm);
+
+    let output = Output::new(
+        name.clone(),
+        PhysicalProperties {
+            size: (width_mm as i32, height_mm as i32).into(),
+            subpixel: connector.subpixel().into(),
+            make: make.clone(),
+            model: model.clone(),
+            serial_number: serial,
+        },
+    );
+    let global = output.create_global::<Reika>(&dh);
+    let wl_mode = WlMode::from(mode);
+    let position = (next_x, 0).into();
+    output.set_preferred(wl_mode);
+    output.change_current_state(
+        Some(wl_mode),
+        Some(Transform::Normal),
+        Some(Scale::Fractional(scale)),
+        Some(position),
+    );
+
+    let drm_output = match device.manager.lock().initialize_output::<_, OutputRenderElement>(
+        crtc,
+        mode,
+        &[connector.handle()],
+        &output,
+        None,
+        &mut device.renderer,
+        &DrmOutputRenderElements::default(),
+    ) {
+        Ok(o) => o,
+        Err(e) => {
+            tracing::error!(connector = name, "setting up the output: {e}");
+            dh.remove_global::<Reika>(global);
+            return;
+        }
+    };
+    // SDR and no VRR, explicitly (previous attempt: a monitor stayed in HDR
+    // mode from an earlier session).
+    drm_output.with_compositor(|c| {
+        let surface = c.surface();
+        let drm = device.manager.device();
+        if let Some(value) = enum_value(drm, connector.handle(), "Colorspace", "Default") {
+            let _ = surface.set_connector_property(
+                connector.handle(),
+                "Colorspace",
+                property::Value::UnsignedRange(value),
+            );
+        }
+        if property_value(drm, connector.handle(), "HDR_OUTPUT_METADATA").is_some() {
+            let _ = surface.set_connector_property(
+                connector.handle(),
+                "HDR_OUTPUT_METADATA",
+                property::Value::Blob(0),
+            );
+        }
+        let _ = c.use_vrr(false);
+    });
+    tracing::info!(
+        output = name,
+        make,
+        model,
+        mode = format!("{}x{}@{:.2}", mode.size().0, mode.size().1, f64::from(wl_mode.refresh) / 1000.0),
+        scale,
+        size_mm = ?(width_mm, height_mm),
+        "output"
+    );
+    device.surfaces.insert(
+        crtc,
+        Surface {
+            output: output.clone(),
+            drm_output,
+            mode,
+            global,
+            pending: false,
+            dirty: true,
+            timer: None,
+        },
+    );
+    state.space.map_output(&output, position);
+    let handle = state.loop_handle.clone();
+    if let Some(b) = kms(state) {
+        b.schedule_redraw(&handle);
+    }
+}
+
+fn connector_disconnected(state: &mut Reika, connector: &connector::Info, crtc: crtc::Handle) {
+    let dh = state.display_handle.clone();
+    let handle = state.loop_handle.clone();
+    let Some(b) = kms(state) else { return };
+    let Some(device) = b.device.as_mut() else { return };
+    let Some(surface) = device.surfaces.remove(&crtc) else {
+        return;
+    };
+    if let Some(timer) = surface.timer {
+        handle.remove(timer);
+    }
+    tracing::info!(output = connector_name(connector), "output disconnected");
+    let _ = device
+        .manager
+        .lock()
+        .try_to_restore_modifiers::<_, OutputRenderElement>(
+            &mut device.renderer,
+            &DrmOutputRenderElements::default(),
+        );
+    let output = surface.output.clone();
+    drop(surface.drm_output);
+    dh.disable_global::<Reika>(surface.global.clone());
+    // Clients get a moment to see the global go before it is destroyed.
+    let global = surface.global;
+    let _ = handle.insert_source(
+        Timer::from_duration(Duration::from_secs(5)),
+        move |_, _, state| {
+            state.display_handle.remove_global::<Reika>(global.clone());
+            TimeoutAction::Drop
+        },
+    );
+    output.leave_all();
+    state.space.unmap_output(&output);
+}
+
+/// Switches a connected output to the mode it should have, if it differs.
+fn connector_changed(state: &mut Reika, connector: &connector::Info, crtc: crtc::Handle) {
+    let Some(mode) = best_mode(connector) else { return };
+    let Some(b) = kms(state) else { return };
+    let Some(device) = b.device.as_mut() else { return };
+    let Some(surface) = device.surfaces.get_mut(&crtc) else {
+        // Connected without modes before: set it up now.
+        connector_connected(state, connector.clone(), crtc);
+        return;
+    };
+    if surface.mode == mode {
+        return;
+    }
+    match surface.drm_output.use_mode::<_, OutputRenderElement>(
+        mode,
+        &mut device.renderer,
+        &DrmOutputRenderElements::default(),
+    ) {
+        Ok(()) => {
+            let wl_mode = WlMode::from(mode);
+            surface.output.set_preferred(wl_mode);
+            surface
+                .output
+                .change_current_state(Some(wl_mode), None, None, None);
+            surface.mode = mode;
+            tracing::info!(
+                output = surface.output.name(),
+                mode = format!(
+                    "{}x{}@{:.2}",
+                    mode.size().0,
+                    mode.size().1,
+                    f64::from(wl_mode.refresh) / 1000.0
+                ),
+                "mode changed"
+            );
+        }
+        Err(e) => tracing::warn!(output = surface.output.name(), "changing the mode: {e}"),
+    }
+}
+
+fn property_value(
+    drm: &impl smithay::reexports::drm::control::Device,
+    conn: connector::Handle,
+    name: &str,
+) -> Option<u64> {
+    let props = drm.get_properties(conn).ok()?;
+    let (handles, values) = props.as_props_and_values();
+    handles.iter().zip(values).find_map(|(h, v)| {
+        let info = drm.get_property(*h).ok()?;
+        (info.name().to_str() == Ok(name)).then_some(*v)
+    })
+}
+
+/// The raw value of an enum property's named entry.
+fn enum_value(
+    drm: &impl smithay::reexports::drm::control::Device,
+    conn: connector::Handle,
+    name: &str,
+    entry: &str,
+) -> Option<u64> {
+    let props = drm.get_properties(conn).ok()?;
+    let (handles, _) = props.as_props_and_values();
+    handles.iter().find_map(|h| {
+        let info = drm.get_property(*h).ok()?;
+        if info.name().to_str() != Ok(name) {
+            return None;
+        }
+        match info.value_type() {
+            property::ValueType::Enum(values) => {
+                let (raw, entries) = values.values();
+                raw.iter()
+                    .zip(entries)
+                    .find(|(_, e)| e.name().to_str() == Ok(entry))
+                    .map(|(r, _)| *r)
+            }
+            _ => None,
+        }
+    })
+}
+
+fn vblank(state: &mut Reika, crtc: crtc::Handle) {
+    let handle = state.loop_handle.clone();
+    let Some(b) = kms(state) else { return };
+    let Some(surface) = b.device.as_mut().and_then(|d| d.surfaces.get_mut(&crtc)) else {
+        return;
+    };
+    if let Err(e) = surface.drm_output.frame_submitted() {
+        tracing::warn!(output = surface.output.name(), "frame: {e:?}");
+    }
+    surface.pending = false;
+    if surface.dirty && surface.timer.is_none() {
+        // Render 60 % into the next refresh: clients draw in the first part.
+        let refresh = WlMode::from(surface.mode).refresh.max(1000);
+        let frame = Duration::from_secs_f64(1000.0 / f64::from(refresh));
+        surface.timer = schedule(&handle, crtc, frame.mul_f64(0.6));
+    }
+}
+
+fn render_surface(state: &mut Reika, crtc: crtc::Handle) {
+    let Backend::Kms(mut b) = std::mem::replace(&mut state.backend, Backend::None) else {
+        return;
+    };
+    if let Some(surface) = b.device.as_mut().and_then(|d| d.surfaces.get_mut(&crtc)) {
+        surface.timer = None;
+    }
+    if b.active {
+        render_one(state, &mut b, crtc);
+    }
+    state.backend = Backend::Kms(b);
+}
+
+fn render_one(state: &mut Reika, b: &mut KmsBackend, crtc: crtc::Handle) {
+    let clear = render::clear_color(state);
+    let Some(device) = b.device.as_mut() else { return };
+    let Some(surface) = device.surfaces.get_mut(&crtc) else {
+        return;
+    };
+    if surface.pending || !surface.dirty {
+        return;
+    }
+    surface.dirty = false;
+    let elements = render::output_elements(state, &mut device.renderer, &surface.output);
+    let result = surface
+        .drm_output
+        .render_frame(&mut device.renderer, &elements, clear, FrameFlags::DEFAULT)
+        .map_err(|e| format!("{e:?}"))
+        .and_then(|frame| {
+            if frame.is_empty {
+                return Ok(false);
+            }
+            surface.drm_output.queue_frame(()).map(|_| true).map_err(|e| {
+                let e: SwapBuffersError = e.into();
+                format!("{e:?}")
+            })
+        });
+    match result {
+        Ok(queued) => surface.pending = queued,
+        Err(e) => {
+            tracing::warn!(output = surface.output.name(), "rendering: {e}");
+            // After a terminal switch another program may have left the
+            // display in a state the next commit cannot start from.
+            if e.contains("TestFailed")
+                && let Err(e) = device.manager.device_mut().reset_state()
+            {
+                tracing::error!("resetting the display state: {e}");
+            }
+            surface.dirty = true;
+        }
+    }
+    render::send_frames(state, &surface.output);
+    if state.screenshot.take().is_some() {
+        tracing::warn!("screenshots are not available on the console yet");
+    }
+}
+
+/// Clamps the pointer to the outputs (relative motion can leave them).
+pub fn clamp_to_outputs(
+    state: &Reika,
+    pos: smithay::utils::Point<f64, smithay::utils::Logical>,
+) -> smithay::utils::Point<f64, smithay::utils::Logical> {
+    let geos: Vec<_> = state
+        .space
+        .outputs()
+        .filter_map(|o| state.space.output_geometry(o))
+        .collect();
+    if geos.iter().any(|g| g.to_f64().contains(pos)) || geos.is_empty() {
+        return pos;
+    }
+    geos.iter()
+        .map(|g| {
+            let g = g.to_f64();
+            let x = pos.x.clamp(g.loc.x, g.loc.x + g.size.w - 1.0);
+            let y = pos.y.clamp(g.loc.y, g.loc.y + g.size.h - 1.0);
+            smithay::utils::Point::from((x, y))
+        })
+        .min_by(|a, b| {
+            let d =
+                |p: &smithay::utils::Point<f64, smithay::utils::Logical>| (p.x - pos.x).hypot(p.y - pos.y);
+            d(a).total_cmp(&d(b))
+        })
+        .unwrap_or(pos)
+}

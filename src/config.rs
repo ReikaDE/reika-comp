@@ -182,6 +182,8 @@ pub enum Action {
     Fullscreen,
     Spawn(String),
     Quit,
+    /// Ctrl+Alt+F*n* (built in, not a setting).
+    SwitchVt(i32),
     /// Show a desktop (0-based).
     Desktop(usize),
     /// Show the next or previous desktop (no wrapping).

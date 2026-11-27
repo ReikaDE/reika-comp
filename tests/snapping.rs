@@ -392,3 +392,20 @@ fn close(a: u32, b: u32, tolerance: i32) -> bool {
         (((a >> s) & 0xff) as i32 - ((b >> s) & 0xff) as i32).abs() <= tolerance
     })
 }
+
+/// Found in M4: fitting a snapped window again (a panel appearing, the gap
+/// setting, the theme, an unplugged monitor) panicked on a borrow.
+#[test]
+fn snapped_windows_are_fitted_again_when_the_usable_area_changes() {
+    let mut f = Fixture::new(&["1920x1080"]);
+    let mut c = f.client();
+    let w = mapped(&mut f, &mut c, "a");
+    keys(&mut f, &[KEY_LEFTMETA, KEY_LEFT]);
+    f.roundtrip(&mut c);
+    follow(&mut f, &mut c, &w);
+    let output = f.state.space.outputs().next().unwrap().clone();
+    f.state.usable_area_changed(&output);
+    f.roundtrip(&mut c);
+    assert_eq!(c.last_configure(&w).size, (948 - 2, 1064 - FRAME_H));
+    assert_eq!(f.window(&w).data().snap, Some(Snap::Left));
+}

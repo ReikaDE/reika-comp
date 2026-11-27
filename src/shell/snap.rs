@@ -202,9 +202,11 @@ impl Reika {
 
     /// Fits a snapped window to its tile again (the usable area or the frame changed).
     pub fn refit(&mut self, window: &ReikaWindow) {
+        // Read first: the window's data must not stay borrowed while it is snapped again.
+        let snap = window.data().snap;
         if window.is_maximized() {
             self.maximize(window);
-        } else if let Some(snap) = window.data().snap {
+        } else if let Some(snap) = snap {
             self.snap_window(window, snap, None);
         }
     }

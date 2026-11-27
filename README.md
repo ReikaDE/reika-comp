@@ -9,7 +9,10 @@ Smithay (the `ReikaDE/smithay` fork at the revision pinned in
 Phase 1, milestones 1 (nested window manager), 2 (clients), and 3
 (behavior):
 
-- winit (nested) and headless backends; KMS comes later in Phase 1
+- winit (nested), headless, and KMS backends; KMS runs from a text console
+  (libseat, udev, libinput), drives the primary GPU's monitors at their
+  preferred resolution and highest refresh rate, follows hot-plugging, and
+  switches terminals with Ctrl+Alt+F1 to F12
 - `xdg-shell` toplevels and popups; placement, focus and activation,
   move, resize, maximize (also by double-clicking the title bar),
   minimize, fullscreen
@@ -47,7 +50,8 @@ Phase 1, milestones 1 (nested window manager), 2 (clients), and 3
 ## Building
 
 Requires [`just`](https://github.com/casey/just), Rust (edition 2024), and the
-development files for Wayland, libxkbcommon, Mesa (EGL/GLES), and libdrm.
+development files for Wayland, libxkbcommon, Mesa (EGL/GLES, GBM), libdrm,
+libinput, libudev, libseat, and libdisplay-info.
 
 ```sh
 just build
@@ -55,6 +59,22 @@ just test
 ```
 
 ## Running
+
+From a text console (Ctrl+Alt+F3, log in), Reika takes the screens and input
+devices through logind:
+
+```sh
+cargo build --release
+./target/release/reika-comp -c alacritty
+```
+
+It drives the monitors of the GPU that showed the boot console
+(`REIKA_DRM_DEVICE=/dev/dri/cardN` picks another), each at its preferred
+resolution and highest refresh rate, with a scale from its pixel density,
+left to right. Ctrl+Alt+F*n* switches terminals; Ctrl+Alt+Backspace quits.
+A console login sets no keyboard layout or cursor theme: set them under
+`[keyboard]` and `[cursor]` in the settings. It refuses to start inside a
+running graphical session.
 
 Inside another Wayland or X11 session the compositor opens a window:
 
@@ -64,7 +84,7 @@ cargo run -- -c alacritty
 
 | Option | Meaning |
 | --- | --- |
-| `--backend winit\|headless` | Backend (default: winit inside another session) |
+| `--backend winit\|headless\|kms` | Backend (default: winit inside another session, KMS on a console) |
 | `--output WxH[@HZ][*SCALE][+X,Y]` | Headless output; repeatable |
 | `--socket NAME` | Wayland socket name |
 | `--theme ID` | Theme from `reika-theme`, over the settings |
@@ -77,6 +97,7 @@ Environment: `XCURSOR_THEME` and `XCURSOR_SIZE` (also passed to started
 programs), `REIKA_SCALE` (nested output scale), `REIKA_XKB_LAYOUT` and
 `REIKA_XKB_MODEL` (over the settings), `REIKA_CONFIG_DIR` (settings from
 `DIR/comp/config.toml`), `REIKA_THEME_DIR`,
+`REIKA_DRM_DEVICE` (the GPU for KMS),
 `REIKA_HEADLESS_GPU=1` (headless on a hardware EGL device instead of Mesa's
 software one), `RUST_LOG`.
 

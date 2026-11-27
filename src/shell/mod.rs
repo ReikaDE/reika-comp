@@ -212,6 +212,60 @@ impl Reika {
         self.focus_window(Some(&window), SERIAL_COUNTER.next_serial());
     }
 
+    /// After outputs came or went: windows left off every output go to the
+    /// first one (an unplugged monitor's windows stay reachable), maximized,
+    /// snapped, and fullscreen ones are fitted to where they are now, and
+    /// the pointer is kept on an output.
+    pub fn outputs_changed(&mut self) {
+        let Some(first) = self.space.outputs().next().cloned() else {
+            return;
+        };
+        let area = self.work_area(&first);
+        let on_output = |space: &smithay::desktop::Space<ReikaWindow>, rect: Rectangle<i32, Logical>| {
+            let center = rect.loc.to_f64() + rect.size.to_f64().downscale(2.0).to_point();
+            space.output_under(center).next().is_some()
+        };
+        let shown: Vec<ReikaWindow> = self.space.elements().cloned().collect();
+        for window in &shown {
+            let Some(geo) = self.space.element_geometry(window) else {
+                continue;
+            };
+            if !on_output(&self.space, geo) {
+                self.place(window, clamp_to_area(geo.loc, geo.size, area));
+            }
+        }
+        let size_of = |w: &ReikaWindow| SpaceElement::geometry(w).size;
+        for d in 0..self.desks.len() {
+            for i in 0..self.desks[d].hidden.len() {
+                let (window, loc) = self.desks[d].hidden[i].clone();
+                if !on_output(&self.space, Rectangle::new(loc, size_of(&window))) {
+                    self.desks[d].hidden[i].1 = clamp_to_area(loc, size_of(&window), area);
+                }
+            }
+        }
+        for window in self.minimized.clone() {
+            let at = window.data().minimized_at;
+            if let Some(loc) = at
+                && !on_output(&self.space, Rectangle::new(loc, size_of(&window)))
+            {
+                window.data().minimized_at = Some(clamp_to_area(loc, size_of(&window), area));
+            }
+        }
+        for window in shown {
+            if window.is_fullscreen() {
+                self.fullscreen(&window, None);
+            } else {
+                self.refit(&window);
+            }
+        }
+        let pointer = self.seat.get_pointer().expect("pointer").current_location();
+        let clamped = crate::backend::kms::clamp_to_outputs(self, pointer);
+        if clamped != pointer {
+            self.pointer_motion_to(clamped, smithay::backend::input::InputTime::now());
+        }
+        self.needs_redraw = true;
+    }
+
     /// Every rule that matches a window, merged in order.
     pub fn rule_for(&self, window: &ReikaWindow) -> crate::config::Rule {
         let (app_id, title) = (window.app_id(), window.title());
