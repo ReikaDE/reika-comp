@@ -7,7 +7,7 @@ Smithay (the `ReikaDE/smithay` fork at the revision pinned in
 ## Status
 
 Phase 1, milestones 1 (nested window manager) and 2 (clients), and the
-first part of milestone 3 (behavior):
+first two parts of milestone 3 (behavior):
 
 - winit (nested) and headless backends; KMS comes later in Phase 1
 - `xdg-shell` toplevels and popups; placement, focus and activation,
@@ -33,7 +33,10 @@ first part of milestone 3 (behavior):
   including undecorated output-sized windows and
   `_NET_WM_FULLSCREEN_MONITORS`; clipboard and primary selection both ways
 - settings in layered TOML files, applied when saved (theme, cursor,
-  keyboard layout and repeat, key bindings)
+  keyboard layout and repeat, desktops, key bindings)
+- virtual desktops (one to six, named, shared by every screen); windows on
+  other desktops keep their place and stacking; activating one shows its
+  desktop; `ext-workspace-v1` for pagers such as Waybar's `ext/workspaces`
 
 ## Building
 
@@ -85,15 +88,21 @@ effect stay. [`resources/config.toml`](resources/config.toml) is the defaults
 file, with every setting explained, including the key binding syntax and
 actions.
 
-Default key bindings: Alt+Tab and Alt+Shift+Tab (every window, minimized ones
-included), Alt+\` and Alt+Shift+\` (windows of the focused app), Alt+F4
-(close), Ctrl+Alt+Backspace (quit), and volume and brightness keys (through
-`wpctl` and `brightnessctl`). For example:
+Default key bindings: Alt+Tab and Alt+Shift+Tab (every window on every
+desktop, minimized ones included), Alt+\` and Alt+Shift+\` (windows of the
+focused app), Alt+F4 (close), Ctrl+Alt+Left/Right (desktop to the left or
+right), Ctrl+Meta+Shift+Left/Right (take the focused window there),
+Ctrl+F1 to F6 (desktop *n*), Ctrl+Shift+F1 to F6 (send the focused window to
+desktop *n*), Ctrl+Alt+Backspace (quit), and volume and brightness keys
+(through `wpctl` and `brightnessctl`). For example:
 
 ```toml
 [keyboard]
 layout = "jp"
 model = "jp106"
+
+[desktops]
+names = ["Ops", "Net", "Media"]
 
 [bindings]
 "Meta" = "spawn fuzzel"

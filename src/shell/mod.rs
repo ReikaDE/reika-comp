@@ -12,6 +12,7 @@
 //! - output geometry and usable area are kept apart;
 //! - placement assumes a frame until the client says otherwise.
 
+mod desktops;
 pub mod grabs;
 mod stack;
 mod window;
@@ -24,6 +25,7 @@ use smithay::{
     utils::{IsAlive, Logical, Point, Rectangle, SERIAL_COUNTER, Serial, Size},
 };
 
+pub use desktops::{Desk, MAX_DESKS};
 pub use stack::{Hit, Slot};
 pub use window::{
     BORDER, FramePart, ReikaWindow, Resize, Restore, WindowData, WindowRenderElement, frame_cursor,
@@ -74,6 +76,7 @@ impl Reika {
             .elements()
             .chain(&self.minimized)
             .chain(&self.unmapped)
+            .chain(self.hidden_windows())
             .find(|w| w.has_surface(surface))
             .cloned()
     }
@@ -84,6 +87,7 @@ impl Reika {
             .elements()
             .chain(&self.minimized)
             .chain(&self.unmapped)
+            .chain(self.hidden_windows())
             .find(|w| w.x11() == Some(surface))
             .cloned()
     }
@@ -114,6 +118,7 @@ impl Reika {
     /// focused.
     pub fn map_window(&mut self, window: ReikaWindow) {
         self.unmapped.retain(|w| w != &window);
+        window.data().desk = self.desks[self.current_desk].id;
         let Some(output) = self.active_output() else {
             tracing::warn!("no output to map a window on");
             return;
@@ -189,6 +194,7 @@ impl Reika {
             .elements()
             .chain(&self.minimized)
             .chain(&self.unmapped)
+            .chain(self.hidden_windows())
             .cloned()
             .collect();
         for window in &all {
@@ -216,9 +222,10 @@ impl Reika {
     }
 
     /// Gives a window keyboard focus and activation, and deactivates every
-    /// other window, minimized ones included. Every change sends a configure.
+    /// other window, minimized ones and those on other desktops included.
+    /// Every change sends a configure.
     pub fn focus_window(&mut self, window: Option<&ReikaWindow>, serial: Serial) {
-        let all: Vec<ReikaWindow> = self.space.elements().chain(&self.minimized).cloned().collect();
+        let all = self.all_windows();
         for w in &all {
             let active = Some(w) == window;
             if w.0.set_activated(active) {
@@ -254,6 +261,7 @@ impl Reika {
         self.space.unmap_elem(window);
         self.unmapped.retain(|w| w != window);
         self.minimized.retain(|w| w != window);
+        self.forget_hidden(window);
         self.focus_order.retain(|w| w != window);
         if was_focused || self.focused_window().is_none() {
             self.focus_next();
@@ -292,8 +300,11 @@ impl Reika {
         self.focus_window(Some(window), SERIAL_COUNTER.next_serial());
     }
 
-    /// Restores a minimized window or focuses and raises a mapped one.
+    /// Restores a minimized window or focuses and raises a mapped one,
+    /// showing its desktop first.
     pub fn activate(&mut self, window: &ReikaWindow) {
+        let desk = self.window_desk(window);
+        self.switch_desktop(desk);
         if self.minimized.contains(window) {
             self.unminimize(window);
         } else {

@@ -141,6 +141,24 @@ impl Reika {
                 }
             }
             Action::Spawn(command) => self.spawn(&command),
+            Action::Desktop(index) => self.switch_desktop(index),
+            Action::DesktopStep { forward } => {
+                if let Some(index) = self.desk_step(forward) {
+                    self.switch_desktop(index);
+                }
+            }
+            Action::MoveToDesktop(index) => {
+                if let Some(window) = self.focused_window() {
+                    self.move_to_desktop(&window, index);
+                }
+            }
+            Action::MoveToDesktopStep { forward } => {
+                if let (Some(window), Some(index)) = (self.focused_window(), self.desk_step(forward)) {
+                    self.move_to_desktop(&window, index);
+                    self.switch_desktop(index);
+                    self.activate(&window);
+                }
+            }
             Action::Quit => self.loop_signal.stop(),
         }
     }
@@ -170,7 +188,8 @@ impl Reika {
         };
         self.switcher = Some(next);
         let window = self.focus_order[next].clone();
-        if !self.minimized.contains(&window) {
+        // Minimized windows and those on other desktops come back when the switch ends.
+        if self.space.elements().any(|w| w == &window) {
             self.raise(&window);
             self.focus_window(Some(&window), SERIAL_COUNTER.next_serial());
         }
@@ -204,7 +223,7 @@ impl Reika {
     }
 
     /// The client surface under a point, or the frame part of a window there.
-    fn pointer_target(&self, pos: Point<f64, Logical>) -> PointerTarget {
+    pub(crate) fn pointer_target(&self, pos: Point<f64, Logical>) -> PointerTarget {
         let (window, origin) = match self.hit(pos) {
             None => return (None, None),
             Some(Hit::Layer { surface, .. }) => return (surface, None),
@@ -221,7 +240,7 @@ impl Reika {
         (surface, None)
     }
 
-    fn set_frame_hover(&mut self, hover: Option<(ReikaWindow, FramePart)>) {
+    pub(crate) fn set_frame_hover(&mut self, hover: Option<(ReikaWindow, FramePart)>) {
         if self.frame_hover == hover {
             return;
         }

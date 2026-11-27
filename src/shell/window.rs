@@ -99,6 +99,8 @@ pub struct WindowData {
     pub urgent: bool,
     /// Frame part under the pointer, for hover colors.
     pub hover: Option<FramePart>,
+    /// The desktop the window is on (`Desk::id`; 0 before it is mapped).
+    pub desk: u32,
     /// Theme values the frame is drawn with.
     pub style: Option<FrameStyle>,
     frame: FrameCache,

@@ -69,6 +69,11 @@ pub struct Reika {
     /// Toplevels that have not committed a buffer yet; mapped on their first buffer.
     pub unmapped: Vec<ReikaWindow>,
     pub minimized: Vec<ReikaWindow>,
+    /// Virtual desktops, and the one shown.
+    pub desks: Vec<crate::shell::Desk>,
+    pub current_desk: usize,
+    pub next_desk_id: u32,
+    pub workspaces: crate::wayland::workspace::WorkspaceState,
     /// Most recently used first; mapped and minimized windows.
     pub focus_order: Vec<ReikaWindow>,
     /// Alt+Tab position in `focus_order` while Alt is held.
@@ -228,6 +233,10 @@ impl Reika {
             popups: PopupManager::default(),
             unmapped: Vec::new(),
             minimized: Vec::new(),
+            desks: Vec::new(),
+            current_desk: 0,
+            next_desk_id: 0,
+            workspaces: crate::wayland::workspace::WorkspaceState::new(&dh_for_xwayland),
             focus_order: Vec::new(),
             switcher: None,
             frame_hover: None,
@@ -275,6 +284,8 @@ impl Reika {
             })
             .expect("keyboard");
         state.seat.add_pointer();
+        let desktops = state.settings.desktops.clone();
+        state.set_desktops(desktops.count, &desktops.names);
         state.watch_settings();
         state
     }
@@ -311,6 +322,10 @@ impl Reika {
         }
         self.unmapped.retain(|w| w.alive());
         self.minimized.retain(|w| w.alive());
+        for desk in &mut self.desks {
+            desk.hidden.retain(|(w, _)| w.alive());
+        }
+        self.refresh_workspaces();
         self.focus_order.retain(|w| w.alive());
         if self.needs_redraw {
             self.backend.schedule_redraw();

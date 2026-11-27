@@ -38,6 +38,13 @@ options = ""
 repeat-delay = 600
 repeat-rate = 25
 
+[desktops]
+# Number of virtual desktops, 1 to 6. Desktops are shared by every screen.
+count = 4
+# Names, in order, for example ["Ops", "Net", "Media"]; a desktop without a
+# name is known by its number. More names than the count add desktops.
+names = []
+
 # Key bindings: "Modifiers+Key" = "action".
 #
 # Modifiers are Ctrl, Alt, Shift, and Meta (the Windows key), in any order.
@@ -55,6 +62,13 @@ repeat-rate = 25
 #   close                         Close the focused window
 #   maximize, minimize, fullscreen
 #                                 Toggle these for the focused window
+#   desktop N                     Show desktop N (1 to 6)
+#   desktop-next, desktop-previous
+#                                 Show the desktop to the right or left
+#   move-to-desktop N             Move the focused window to desktop N
+#   move-to-desktop-next, move-to-desktop-previous
+#                                 Move the focused window to the desktop to
+#                                 the right or left, and go along with it
 #   spawn COMMAND                 Run COMMAND with /bin/sh
 #   quit                          Quit the compositor
 #   none                          No binding: removes one set in a lower layer
@@ -66,6 +80,24 @@ repeat-rate = 25
 "Alt+grave" = "switch-app"
 "Alt+Shift+grave" = "switch-app-previous"
 "Alt+F4" = "close"
+"Ctrl+Alt+Left" = "desktop-previous"
+"Ctrl+Alt+Right" = "desktop-next"
+# Not Ctrl+Alt+Shift: with the common xkb option grp:alt_shift_toggle,
+# Shift switches layouts while Alt is held and never acts as Shift.
+"Ctrl+Meta+Shift+Left" = "move-to-desktop-previous"
+"Ctrl+Meta+Shift+Right" = "move-to-desktop-next"
+"Ctrl+F1" = "desktop 1"
+"Ctrl+F2" = "desktop 2"
+"Ctrl+F3" = "desktop 3"
+"Ctrl+F4" = "desktop 4"
+"Ctrl+F5" = "desktop 5"
+"Ctrl+F6" = "desktop 6"
+"Ctrl+Shift+F1" = "move-to-desktop 1"
+"Ctrl+Shift+F2" = "move-to-desktop 2"
+"Ctrl+Shift+F3" = "move-to-desktop 3"
+"Ctrl+Shift+F4" = "move-to-desktop 4"
+"Ctrl+Shift+F5" = "move-to-desktop 5"
+"Ctrl+Shift+F6" = "move-to-desktop 6"
 "Ctrl+Alt+BackSpace" = "quit"
 # The launcher arrives with reika-shell; until then, for example:
 # "Meta" = "spawn fuzzel"

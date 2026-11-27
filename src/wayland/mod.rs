@@ -8,6 +8,7 @@ mod compositor;
 mod decoration;
 mod layer;
 mod seat;
+pub mod workspace;
 mod xdg_shell;
 
 pub use decoration::kde_server_side;

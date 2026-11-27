@@ -34,6 +34,9 @@ use wayland_client::{
         wl_shm, wl_shm_pool, wl_surface,
     },
 };
+use wayland_protocols::ext::workspace::v1::client::{
+    ext_workspace_group_handle_v1, ext_workspace_handle_v1, ext_workspace_manager_v1,
+};
 use wayland_protocols::wp::cursor_shape::v1::client::{
     wp_cursor_shape_device_v1, wp_cursor_shape_manager_v1,
 };
@@ -72,6 +75,24 @@ impl Fixture {
 
     /// A fixture with options; no socket, and themes from `tests/data/theme`.
     pub fn with_options(outputs: &[&str], options: Options) -> Fixture {
+        // The same keymap on every machine: xkb's defaults otherwise come
+        // from XKB_DEFAULT_* (grp:alt_shift_toggle, for one, takes Shift
+        // away while Alt is held).
+        static CLEAN_ENV: std::sync::Once = std::sync::Once::new();
+        CLEAN_ENV.call_once(|| {
+            for var in [
+                "XKB_DEFAULT_RULES",
+                "XKB_DEFAULT_MODEL",
+                "XKB_DEFAULT_LAYOUT",
+                "XKB_DEFAULT_VARIANT",
+                "XKB_DEFAULT_OPTIONS",
+            ] {
+                // Safety: every test makes its fixture before anything reads
+                // the environment, and `call_once` holds the others back
+                // until this is done.
+                unsafe { std::env::remove_var(var) };
+            }
+        });
         let event_loop = EventLoop::<Reika>::try_new().expect("event loop");
         let display = Display::<Reika>::new().expect("display");
         // No cursor themes: the built-in arrow, the same on every machine.
@@ -142,6 +163,8 @@ impl Fixture {
             .filter(|g| g.1 == "wl_output")
             .map(|g| registry.bind(g.0, 4.min(g.2), &qh, ()))
             .collect();
+        client.state.globals = globals;
+        client.state.registry = Some(registry.clone());
         let seat = client.state.seat.clone().expect("seat");
         client.state.keyboard = Some(seat.get_keyboard(&client.qh, ()));
         client.state.pointer = Some(seat.get_pointer(&client.qh, ()));
@@ -226,6 +249,7 @@ impl Fixture {
             .elements()
             .chain(&self.state.minimized)
             .chain(&self.state.unmapped)
+            .chain(self.state.hidden_windows())
             .find(|s| {
                 use smithay::reexports::wayland_server::Resource;
                 s.wl_surface().is_some_and(|s| s.id().protocol_id() == id)
@@ -341,6 +365,12 @@ pub struct ClientState {
     pub popup_geometry: Option<(i32, i32, i32, i32)>,
     /// Activation tokens received.
     pub tokens: Vec<String>,
+    pub registry: Option<wl_registry::WlRegistry>,
+    /// ext-workspace-v1: workspaces in announcement order, group outputs, and `done` events.
+    pub workspaces: Vec<Workspace>,
+    pub workspace_outputs: Vec<u32>,
+    pub workspace_done: u32,
+    pub workspace_group: Option<ext_workspace_group_handle_v1::ExtWorkspaceGroupHandleV1>,
 }
 
 // Option-wrapped globals keep `Default`; these accessors unwrap them.
@@ -546,6 +576,145 @@ impl TestClient {
         surface.frame(&self.qh, counter.clone());
         surface.commit();
         counter
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Workspace {
+    pub handle: ext_workspace_handle_v1::ExtWorkspaceHandleV1,
+    pub id: String,
+    pub name: String,
+    pub coordinates: Vec<u32>,
+    pub active: bool,
+    pub urgent: bool,
+    pub removed: bool,
+}
+
+impl ClientState {
+    /// Workspaces not removed, in coordinate order.
+    pub fn workspace_list(&self) -> Vec<Workspace> {
+        let mut list: Vec<Workspace> = self.workspaces.iter().filter(|w| !w.removed).cloned().collect();
+        list.sort_by_key(|w| w.coordinates.clone());
+        list
+    }
+}
+
+impl TestClient {
+    /// Binds `ext_workspace_manager_v1`.
+    pub fn workspace_manager(&mut self) -> ext_workspace_manager_v1::ExtWorkspaceManagerV1 {
+        let (name, _, _) = self
+            .state
+            .globals
+            .iter()
+            .find(|g| g.1 == "ext_workspace_manager_v1")
+            .cloned()
+            .expect("ext_workspace_manager_v1");
+        self.state.registry.as_ref().unwrap().bind(name, 1, &self.qh, ())
+    }
+
+    /// Binds another `wl_output` for the first output.
+    pub fn bind_output_again(&mut self) -> wl_output::WlOutput {
+        let (name, _, _) = self
+            .state
+            .globals
+            .iter()
+            .find(|g| g.1 == "wl_output")
+            .cloned()
+            .expect("wl_output");
+        self.state.registry.as_ref().unwrap().bind(name, 4, &self.qh, ())
+    }
+}
+
+impl Dispatch<ext_workspace_manager_v1::ExtWorkspaceManagerV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &ext_workspace_manager_v1::ExtWorkspaceManagerV1,
+        event: ext_workspace_manager_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            ext_workspace_manager_v1::Event::Workspace { workspace } => state.workspaces.push(Workspace {
+                handle: workspace,
+                id: String::new(),
+                name: String::new(),
+                coordinates: Vec::new(),
+                active: false,
+                urgent: false,
+                removed: false,
+            }),
+            ext_workspace_manager_v1::Event::WorkspaceGroup { workspace_group } => {
+                state.workspace_group = Some(workspace_group)
+            }
+            ext_workspace_manager_v1::Event::Done => state.workspace_done += 1,
+            _ => {}
+        }
+    }
+
+    wayland_client::event_created_child!(ClientState, ext_workspace_manager_v1::ExtWorkspaceManagerV1, [
+        ext_workspace_manager_v1::EVT_WORKSPACE_GROUP_OPCODE => (ext_workspace_group_handle_v1::ExtWorkspaceGroupHandleV1, ()),
+        ext_workspace_manager_v1::EVT_WORKSPACE_OPCODE => (ext_workspace_handle_v1::ExtWorkspaceHandleV1, ()),
+    ]);
+}
+
+impl Dispatch<ext_workspace_group_handle_v1::ExtWorkspaceGroupHandleV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &ext_workspace_group_handle_v1::ExtWorkspaceGroupHandleV1,
+        event: ext_workspace_group_handle_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use wayland_client::Proxy;
+        match event {
+            ext_workspace_group_handle_v1::Event::OutputEnter { output } => {
+                state.workspace_outputs.push(output.id().protocol_id())
+            }
+            ext_workspace_group_handle_v1::Event::OutputLeave { output } => {
+                let id = output.id().protocol_id();
+                state.workspace_outputs.retain(|o| *o != id);
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ext_workspace_handle_v1::ExtWorkspaceHandleV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        handle: &ext_workspace_handle_v1::ExtWorkspaceHandleV1,
+        event: ext_workspace_handle_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let Some(w) = state.workspaces.iter_mut().find(|w| &w.handle == handle) else {
+            return;
+        };
+        match event {
+            ext_workspace_handle_v1::Event::Id { id } => w.id = id,
+            ext_workspace_handle_v1::Event::Name { name } => w.name = name,
+            ext_workspace_handle_v1::Event::Coordinates { coordinates } => {
+                w.coordinates = coordinates
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|c| u32::from_ne_bytes(*c))
+                    .collect()
+            }
+            ext_workspace_handle_v1::Event::State { state: s } => {
+                let s = match s {
+                    WEnum::Value(s) => s,
+                    WEnum::Unknown(_) => ext_workspace_handle_v1::State::empty(),
+                };
+                w.active = s.contains(ext_workspace_handle_v1::State::Active);
+                w.urgent = s.contains(ext_workspace_handle_v1::State::Urgent);
+            }
+            ext_workspace_handle_v1::Event::Removed => w.removed = true,
+            _ => {}
+        }
     }
 }
 

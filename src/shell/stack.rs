@@ -141,7 +141,7 @@ impl Reika {
                 .any(|w| w.focus_target().as_ref() == Some(s))
         });
         if !is_window {
-            let all: Vec<ReikaWindow> = self.space.elements().chain(&self.minimized).cloned().collect();
+            let all = self.all_windows();
             for w in all {
                 if w.0.set_activated(false) {
                     w.send_configure();

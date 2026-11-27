@@ -30,7 +30,15 @@ pub struct Settings {
     pub appearance: Appearance,
     pub cursor: Cursor,
     pub keyboard: Keyboard,
+    pub desktops: Desktops,
     pub bindings: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Desktops {
+    pub count: usize,
+    pub names: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -107,6 +115,18 @@ pub enum Action {
     Fullscreen,
     Spawn(String),
     Quit,
+    /// Show a desktop (0-based).
+    Desktop(usize),
+    /// Show the next or previous desktop (no wrapping).
+    DesktopStep {
+        forward: bool,
+    },
+    /// Move the focused window to a desktop (0-based), staying here.
+    MoveToDesktop(usize),
+    /// Move the focused window to the next or previous desktop, and go with it.
+    MoveToDesktopStep {
+        forward: bool,
+    },
 }
 
 impl std::str::FromStr for Action {
@@ -128,6 +148,27 @@ impl std::str::FromStr for Action {
             "minimize" => Action::Minimize,
             "fullscreen" => Action::Fullscreen,
             "quit" => Action::Quit,
+            "desktop-next" => Action::DesktopStep { forward: true },
+            "desktop-previous" => Action::DesktopStep { forward: false },
+            "move-to-desktop-next" => Action::MoveToDesktopStep { forward: true },
+            "move-to-desktop-previous" => Action::MoveToDesktopStep { forward: false },
+            "desktop" | "move-to-desktop" => {
+                let n: usize = arg
+                    .parse()
+                    .ok()
+                    .filter(|n| (1..=crate::shell::MAX_DESKS).contains(n))
+                    .ok_or_else(|| {
+                        format!(
+                            "{name} needs a desktop number from 1 to {}",
+                            crate::shell::MAX_DESKS
+                        )
+                    })?;
+                return Ok(if name == "desktop" {
+                    Action::Desktop(n - 1)
+                } else {
+                    Action::MoveToDesktop(n - 1)
+                });
+            }
             "spawn" if arg.is_empty() => return Err("spawn needs a command".into()),
             "spawn" => return Ok(Action::Spawn(arg.to_string())),
             _ => return Err(format!("unknown action {name:?}")),
@@ -308,6 +349,9 @@ impl Reika {
                 crate::cursor::Cursors::new(theme, size, self.options.cursor_path.clone());
             self.needs_redraw = true;
         }
+        if old.desktops != new.desktops {
+            self.set_desktops(new.desktops.count, &new.desktops.names);
+        }
         let keyboard = self.seat.get_keyboard().expect("keyboard");
         if old.keyboard.repeat_delay != new.keyboard.repeat_delay
             || old.keyboard.repeat_rate != new.keyboard.repeat_rate
@@ -374,7 +418,7 @@ mod tests {
     fn builtin_defaults_load_and_bind() {
         let s = Settings::builtin();
         assert_eq!(s.appearance.theme, "night");
-        assert_eq!(s.keyboard.repeat_rate, 30);
+        assert_eq!(s.keyboard.repeat_rate, 25);
         let b = Bindings::parse(&s.bindings);
         let alt = Mods {
             alt: true,
