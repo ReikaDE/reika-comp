@@ -20,6 +20,27 @@ use crate::state::Reika;
 /// The design allows up to six.
 pub const MAX_DESKS: usize = 6;
 
+/// The design's desktop switch: the new desktop slides in.
+const SLIDE: std::time::Duration = std::time::Duration::from_millis(160);
+
+/// A desktop switch being animated: the windows left behind slide out to
+/// one side while the shown ones slide in from the other.
+#[derive(Debug, Clone)]
+pub struct Slide {
+    pub start: std::time::Instant,
+    /// To a desktop on the right: everything moves left.
+    pub forward: bool,
+    pub outgoing: Vec<(ReikaWindow, Point<i32, Logical>)>,
+}
+
+impl Slide {
+    /// Progress, eased, from 0 to 1; `None` once over.
+    pub fn offset(&self, now: std::time::Instant) -> Option<f64> {
+        let p = now.saturating_duration_since(self.start).as_secs_f64() / SLIDE.as_secs_f64();
+        (p < 1.0).then(|| super::window::ease_out(p))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Desk {
     /// Stable while the compositor runs (indices change when desks are removed).
@@ -164,20 +185,28 @@ impl Reika {
             dismiss_popups(window);
             self.space.unmap_elem(window);
         }
+        if self.animations() {
+            self.slide = Some(Slide {
+                start: std::time::Instant::now(),
+                forward: index > self.current_desk,
+                outgoing: shown.clone(),
+            });
+        }
         self.desks[self.current_desk].hidden = shown;
         self.current_desk = index;
         for (window, loc) in std::mem::take(&mut self.desks[index].hidden) {
             self.space.map_element(window, loc, false);
         }
         // The usable area may have changed while the desktop was hidden.
-        let maximized: Vec<ReikaWindow> = self
+        let tiled: Vec<ReikaWindow> = self
             .space
             .elements()
-            .filter(|w| w.is_maximized())
+            .filter(|w| w.is_maximized() || w.data().snap.is_some())
             .cloned()
             .collect();
-        for window in maximized {
-            self.maximize(&window);
+        for window in tiled {
+            self.refit(&window);
+            window.data().anim = None;
         }
         tracing::info!(desktop = index + 1, name = self.desk_name(index), "desktop shown");
         self.focus_next();

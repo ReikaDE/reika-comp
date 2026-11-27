@@ -31,7 +31,70 @@ pub struct Settings {
     pub cursor: Cursor,
     pub keyboard: Keyboard,
     pub desktops: Desktops,
+    pub windows: Windows,
+    pub rules: Vec<Rule>,
     pub bindings: BTreeMap<String, String>,
+}
+
+/// A window rule: what to do with matching windows when they first show
+/// (`resources/config.toml` explains each key). Unknown keys are errors,
+/// so a misspelled rule is not silently ignored.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default, rename_all = "kebab-case", deny_unknown_fields)]
+pub struct Rule {
+    pub app_id: Option<String>,
+    pub title: Option<String>,
+    pub desktop: Option<usize>,
+    pub position: Option<[i32; 2]>,
+    pub size: Option<[i32; 2]>,
+    pub maximize: Option<bool>,
+    pub fullscreen: Option<bool>,
+    pub snap: Option<String>,
+}
+
+impl Rule {
+    pub fn matches(&self, app_id: &str, title: &str) -> bool {
+        self.app_id.as_deref().is_none_or(|p| glob(p, app_id))
+            && self.title.as_deref().is_none_or(|p| glob(p, title))
+    }
+
+    /// Later rules override earlier ones key by key.
+    pub fn merge(&mut self, over: &Rule) {
+        macro_rules! take {
+            ($($f:ident),*) => { $( if over.$f.is_some() { self.$f = over.$f.clone(); } )* };
+        }
+        take!(desktop, position, size, maximize, fullscreen, snap);
+    }
+}
+
+/// Glob matching with `*` (any run) and `?` (one character); case matters.
+pub fn glob(pattern: &str, text: &str) -> bool {
+    let (p, t): (Vec<char>, Vec<char>) = (pattern.chars().collect(), text.chars().collect());
+    let (mut pi, mut ti) = (0, 0);
+    let mut star: Option<(usize, usize)> = None;
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some((pi, ti));
+            pi += 1;
+        } else if let Some((sp, st)) = star {
+            pi = sp + 1;
+            ti = st + 1;
+            star = Some((sp, st + 1));
+        } else {
+            return false;
+        }
+    }
+    p[pi..].iter().all(|&c| c == '*')
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Windows {
+    pub gaps: u32,
+    pub animations: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -111,6 +174,10 @@ pub enum Action {
     },
     Close,
     Maximize,
+    /// Snap to a tile, or maximize (`None`).
+    Snap(Option<crate::shell::Snap>),
+    /// Back from a tile or from maximized.
+    Restore,
     Minimize,
     Fullscreen,
     Spawn(String),
@@ -145,6 +212,9 @@ impl std::str::FromStr for Action {
             "switch-app-previous" => switch(true, true),
             "close" => Action::Close,
             "maximize" => Action::Maximize,
+            "restore" => Action::Restore,
+            "snap" if arg == "maximize" => return Ok(Action::Snap(None)),
+            "snap" => return arg.parse().map(|s| Action::Snap(Some(s))),
             "minimize" => Action::Minimize,
             "fullscreen" => Action::Fullscreen,
             "quit" => Action::Quit,
@@ -349,6 +419,17 @@ impl Reika {
                 crate::cursor::Cursors::new(theme, size, self.options.cursor_path.clone());
             self.needs_redraw = true;
         }
+        if old.windows.gaps != new.windows.gaps {
+            let tiled: Vec<_> = self
+                .space
+                .elements()
+                .filter(|w| w.data().snap.is_some())
+                .cloned()
+                .collect();
+            for window in tiled {
+                self.refit(&window);
+            }
+        }
         if old.desktops != new.desktops {
             self.set_desktops(new.desktops.count, &new.desktops.names);
         }
@@ -435,6 +516,76 @@ mod tests {
         assert!(b.meta_tap.is_none());
         // Every built-in binding parses.
         assert_eq!(b.keys.len(), s.bindings.len());
+    }
+
+    /// Every key in the defaults is a setting the compositor reads (a key
+    /// under the wrong table would be ignored without a word).
+    #[test]
+    fn the_defaults_file_has_only_known_keys() {
+        let table: toml::Table = toml::from_str(DEFAULTS).unwrap();
+        let keys = |t: &toml::Table| t.keys().cloned().collect::<Vec<_>>();
+        assert_eq!(
+            keys(&table),
+            [
+                "appearance",
+                "bindings",
+                "cursor",
+                "desktops",
+                "keyboard",
+                "rules",
+                "version",
+                "windows"
+            ]
+        );
+        let sub = |name: &str| keys(table[name].as_table().unwrap());
+        assert_eq!(sub("appearance"), ["theme"]);
+        assert_eq!(sub("cursor"), ["size", "theme"]);
+        assert_eq!(sub("desktops"), ["count", "names"]);
+        assert_eq!(
+            sub("keyboard"),
+            [
+                "layout",
+                "model",
+                "options",
+                "repeat-delay",
+                "repeat-rate",
+                "variant"
+            ]
+        );
+        assert_eq!(sub("windows"), ["animations", "gaps"]);
+    }
+
+    #[test]
+    fn globs() {
+        assert!(glob("org.kde.*", "org.kde.kcalc"));
+        assert!(glob("*Steam*", "Friends - Steam - x"));
+        assert!(glob("a?c", "abc"));
+        assert!(!glob("a?c", "ac"));
+        assert!(!glob("kcalc", "org.kde.kcalc"), "whole names, not substrings");
+        assert!(glob("*", ""));
+    }
+
+    #[test]
+    fn rules_merge_in_order() {
+        let a = Rule {
+            app_id: Some("x".into()),
+            desktop: Some(2),
+            size: Some([800, 600]),
+            ..Default::default()
+        };
+        let b = Rule {
+            desktop: Some(3),
+            ..Default::default()
+        };
+        let mut merged = Rule::default();
+        merged.merge(&a);
+        merged.merge(&b);
+        assert_eq!((merged.desktop, merged.size), (Some(3), Some([800, 600])));
+        assert!(a.matches("x", "anything") && !a.matches("y", "anything"));
+        assert!(
+            b.matches("y", "z"),
+            "a rule without patterns matches every window"
+        );
     }
 
     #[test]

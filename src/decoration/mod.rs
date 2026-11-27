@@ -78,6 +78,7 @@ pub struct FrameStyle {
     on_neon: [f32; 4],
     hover: [f32; 4],
     close_hover: [f32; 4],
+    haze: [f32; 4],
     font: String,
     text_px: f32,
     line_px: f32,
@@ -110,6 +111,7 @@ impl FrameStyle {
             on_neon: straight(theme.color("on-neon")),
             hover: straight(theme.color("surface-400")),
             close_hover: straight(theme.color("danger")),
+            haze: straight(theme.color("cyan-haze")),
             font: theme
                 .ui_fonts
                 .first()
@@ -181,6 +183,7 @@ fn program(renderer: &mut GlesRenderer) -> Result<GlesPixelProgram, GlesError> {
             u("u_line_color", _4f),
             u("u_glow", _4f),
             u("u_glow_sigma", _1f),
+            u("u_glow_outside", _1f),
             u("u_shadow", _4f),
             u("u_shadow_offset", _2f),
             u("u_shadow_sigma", _1f),
@@ -281,6 +284,7 @@ pub fn frame_element(
         Uniform::new("u_line_color", style.outline_active),
         Uniform::new("u_glow", glow),
         Uniform::new("u_glow_sigma", style.glow_sigma * sf),
+        Uniform::new("u_glow_outside", 0.0f32),
         Uniform::new("u_shadow", style.shadow),
         Uniform::new(
             "u_shadow_offset",
@@ -305,6 +309,87 @@ pub fn frame_element(
             .map(|(t, r)| (t.clone(), offset(*r)))
             .collect(),
         hover: cache.hover.map(|(r, c)| (offset(r), c)),
+    })
+}
+
+/// Identity of the snap preview between frames, for damage tracking.
+#[derive(Debug)]
+pub struct PreviewCache {
+    id: Id,
+    commit: CommitCounter,
+    key: Option<(Rectangle<i32, Physical>, u64)>,
+}
+
+impl Default for PreviewCache {
+    fn default() -> Self {
+        PreviewCache {
+            id: Id::new(),
+            commit: CommitCounter::default(),
+            key: None,
+        }
+    }
+}
+
+/// The snap preview: a `cyan-haze` box with a 2 px `cyan` edge and
+/// `cyan-glow` (design guidelines, "Snap and tiling"), drawn by the frame
+/// shader with no title bar, chamfer, or shadow. `rect` is the box in
+/// device pixels on the output.
+pub fn preview_element(
+    renderer: &mut GlesRenderer,
+    style: &FrameStyle,
+    cache: &mut PreviewCache,
+    rect: Rectangle<i32, Physical>,
+    scale: f64,
+) -> Result<FrameElement, GlesError> {
+    let program = program(renderer)?;
+    let b = ((2.0 * scale).round() as i32).max(1);
+    let m = (style.glow_sigma as f64 * scale * 3.0).ceil() as i32;
+    let geometry = Rectangle::new(
+        (rect.loc.x - m, rect.loc.y - m).into(),
+        (rect.size.w + 2 * m, rect.size.h + 2 * m).into(),
+    );
+    let key = (rect, scale.to_bits());
+    if cache.key != Some(key) {
+        cache.commit.increment();
+        cache.key = Some(key);
+    }
+    let sf = scale as f32;
+    let uniforms = vec![
+        Uniform::new(
+            "u_rect",
+            [
+                m as f32,
+                m as f32,
+                (m + rect.size.w) as f32,
+                (m + rect.size.h) as f32,
+            ],
+        ),
+        Uniform::new("u_chamfer", 0.0f32),
+        Uniform::new("u_border", b as f32),
+        Uniform::new("u_title_bottom", (m + b) as f32),
+        Uniform::new("u_line", 0.0f32),
+        Uniform::new("u_outline", style.outline_active),
+        Uniform::new("u_title", style.haze),
+        Uniform::new("u_client", style.haze),
+        Uniform::new("u_line_color", style.outline_active),
+        Uniform::new("u_glow", style.glow),
+        Uniform::new("u_glow_sigma", style.glow_sigma * sf),
+        Uniform::new("u_glow_outside", 1.0f32),
+        Uniform::new("u_shadow", [0.0f32; 4]),
+        Uniform::new("u_shadow_offset", [0.0f32; 2]),
+        Uniform::new("u_shadow_sigma", 1.0f32),
+        Uniform::new("u_encode", 0.0f32),
+        Uniform::new("u_sdr_white", 203.0f32),
+        Uniform::new("u_backdrop", style.backdrop),
+    ];
+    Ok(FrameElement {
+        id: cache.id.clone(),
+        commit: cache.commit,
+        geometry,
+        program,
+        uniforms,
+        textures: Vec::new(),
+        hover: None,
     })
 }
 

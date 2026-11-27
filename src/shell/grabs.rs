@@ -128,8 +128,8 @@ pub struct MoveGrab {
     pub window: ReikaWindow,
     /// Frame location when the grab started.
     pub initial_loc: Point<i32, Logical>,
-    /// A maximized window is restored once the pointer really moves, not on
-    /// the press (which may be the first half of a double click).
+    /// A maximized or snapped window is restored once the pointer really
+    /// moves, not on the press (which may be the first half of a double click).
     pub restore_on_drag: bool,
 }
 
@@ -157,7 +157,9 @@ impl PointerGrab<Reika> for MoveGrab {
             let restored_w = self.window.data().restore.map_or(frame.size.w, |r| r.size.w + 2);
             let fraction =
                 ((self.start.location.x - frame.loc.x as f64) / frame.size.w.max(1) as f64).clamp(0.0, 1.0);
-            data.unmaximize(&self.window);
+            data.restore_window(&self.window);
+            // It follows the pointer from here, without sliding.
+            self.window.data().anim = None;
             self.initial_loc = Point::from((
                 (self.start.location.x - fraction * restored_w as f64).round() as i32,
                 frame.loc.y,
@@ -166,15 +168,40 @@ impl PointerGrab<Reika> for MoveGrab {
         }
         let loc = (self.initial_loc.to_f64() + delta).to_i32_round();
         data.place(&self.window.clone(), loc);
+        // Screen edges and corners preview a snap (not before a maximized
+        // window has come out).
+        let preview = if self.restore_on_drag {
+            None
+        } else {
+            data.zone_at(event.location)
+        };
+        if data.snap_preview != preview {
+            data.snap_preview = preview;
+        }
         data.needs_redraw = true;
     }
 
     fn button(&mut self, data: &mut Reika, handle: &mut PointerInnerHandle<'_, Reika>, event: &ButtonEvent) {
-        release_when_idle(self, data, handle, event);
+        handle.button(data, event);
+        if handle.current_pressed().is_empty() {
+            // Letting go over an edge or corner snaps.
+            if let Some((output, zone)) = data.snap_preview.take()
+                && self.window.alive()
+            {
+                match zone {
+                    super::Zone::Snap(snap) => data.snap_window(&self.window, snap, Some(output)),
+                    super::Zone::Maximize => data.maximize(&self.window),
+                }
+            }
+            handle.unset_grab(self, data, event.serial, event.time, true);
+        }
     }
 
     fn unset(&mut self, data: &mut Reika) {
         data.grab_cursor = None;
+        data.moving = None;
+        data.snap_preview = None;
+        data.needs_redraw = true;
         tracing::debug!(window = data.describe_window(&self.window), "move ended");
     }
 

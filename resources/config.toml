@@ -15,6 +15,23 @@
 # Settings version this file is written for.
 version = 1
 
+# Window rules, applied when a window first shows. Each rule names an app
+# ID, a title, or both, as patterns with * (any text) and ? (one
+# character), and says what to do; when several rules match, later ones
+# win key by key. For example:
+#
+# [[rules]]
+# app-id = "org.kde.kcalc"
+# desktop = 2              # on desktop 2 (1 to 6)
+# position = [40, 40]      # frame top-left, from the usable area's top-left
+# size = [640, 480]        # client size, logical pixels
+#
+# [[rules]]
+# title = "*Steam*"
+# maximize = true          # or fullscreen = true, or
+#                          # snap = "left" (as for the snap action)
+rules = []
+
 [appearance]
 # Theme ID from reika-theme: "night" (dark) or "smog" (light).
 theme = "night"
@@ -37,6 +54,14 @@ options = ""
 # Milliseconds a key is held before it repeats, and repeats per second.
 repeat-delay = 600
 repeat-rate = 25
+
+[windows]
+# Gaps between snapped windows and at the screen edges, logical pixels
+# (0: none). Maximized windows never have gaps.
+gaps = 8
+# Moves, snaps, and desktop switches animate (140 and 160 ms).
+animations = true
+
 
 [desktops]
 # Number of virtual desktops, 1 to 6. Desktops are shared by every screen.
@@ -62,6 +87,10 @@ names = []
 #   close                         Close the focused window
 #   maximize, minimize, fullscreen
 #                                 Toggle these for the focused window
+#   snap ZONE                     Snap the focused window: left, right,
+#                                 top-left, top-right, bottom-left,
+#                                 bottom-right, or maximize
+#   restore                       Back from snapped or maximized
 #   desktop N                     Show desktop N (1 to 6)
 #   desktop-next, desktop-previous
 #                                 Show the desktop to the right or left
@@ -80,6 +109,10 @@ names = []
 "Alt+grave" = "switch-app"
 "Alt+Shift+grave" = "switch-app-previous"
 "Alt+F4" = "close"
+"Meta+Left" = "snap left"
+"Meta+Right" = "snap right"
+"Meta+Up" = "snap maximize"
+"Meta+Down" = "restore"
 "Ctrl+Alt+Left" = "desktop-previous"
 "Ctrl+Alt+Right" = "desktop-next"
 # Not Ctrl+Alt+Shift: with the common xkb option grp:alt_shift_toggle,

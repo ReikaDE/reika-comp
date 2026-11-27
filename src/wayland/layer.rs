@@ -153,14 +153,17 @@ impl Reika {
     /// Maximized windows follow the usable area when exclusive zones change.
     pub fn usable_area_changed(&mut self, output: &Output) {
         tracing::info!(output = output.name(), area = ?self.work_area(output), "usable area");
-        let maximized: Vec<_> = self
+        let tiled: Vec<_> = self
             .space
             .elements()
-            .filter(|w| w.is_maximized() && self.window_output(w).as_ref() == Some(output))
+            .filter(|w| {
+                (w.is_maximized() || w.data().snap.is_some())
+                    && self.window_output(w).as_ref() == Some(output)
+            })
             .cloned()
             .collect();
-        for window in maximized {
-            self.maximize(&window);
+        for window in tiled {
+            self.refit(&window);
         }
         self.needs_redraw = true;
     }

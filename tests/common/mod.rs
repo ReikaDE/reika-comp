@@ -101,6 +101,8 @@ impl Fixture {
             socket: Some(String::new()),
             // Never the user's own settings files.
             config: options.config.or(Some(reika_comp::reika_config::Layers::none())),
+            // Frames show where things are, not where they are sliding to.
+            animations: options.animations.or(Some(false)),
             cursor_path: options.cursor_path.or(Some(no_cursors)),
             theme: options.theme,
             theme_dir: Some(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/theme")),
@@ -302,6 +304,8 @@ pub struct WindowEvents {
     pub configures: Vec<Configure>,
     pending: Configure,
     pub serial: Option<u32>,
+    /// The last serial acknowledged (acknowledging one twice is an error).
+    pub acked: Option<u32>,
     pub closed: bool,
 }
 
@@ -432,7 +436,10 @@ impl TestClient {
     pub fn ack_and_draw(&mut self, w: &TestWindow, size: Option<(i32, i32)>, color: u32) {
         let configure = self.last_configure(w);
         let serial = self.events(w).serial.expect("configure serial");
-        w.xdg_surface.ack_configure(serial);
+        if self.state.windows[w.index].acked != Some(serial) {
+            w.xdg_surface.ack_configure(serial);
+            self.state.windows[w.index].acked = Some(serial);
+        }
         let size = match configure.size {
             (0, 0) | (0, _) | (_, 0) => size.expect("a size for an unsized configure"),
             s => s,

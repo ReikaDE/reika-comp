@@ -74,6 +74,12 @@ pub struct Reika {
     pub current_desk: usize,
     pub next_desk_id: u32,
     pub workspaces: crate::wayland::workspace::WorkspaceState,
+    /// A desktop switch being animated.
+    pub slide: Option<crate::shell::Slide>,
+    /// The window being moved by the pointer, and where letting go would snap it.
+    pub moving: Option<ReikaWindow>,
+    pub snap_preview: Option<(Output, crate::shell::Zone)>,
+    pub preview_cache: std::cell::RefCell<crate::decoration::PreviewCache>,
     /// Most recently used first; mapped and minimized windows.
     pub focus_order: Vec<ReikaWindow>,
     /// Alt+Tab position in `focus_order` while Alt is held.
@@ -82,7 +88,11 @@ pub struct Reika {
     pub frame_hover: Option<(ReikaWindow, FramePart)>,
     pub frame_pressed: Option<(ReikaWindow, FramePart)>,
     /// Last press on a title bar, for double clicks.
-    pub last_title_press: Option<(ReikaWindow, std::time::Instant)>,
+    pub last_title_press: Option<(
+        ReikaWindow,
+        std::time::Instant,
+        smithay::utils::Point<f64, smithay::utils::Logical>,
+    )>,
 
     // Seat.
     pub seat: Seat<Reika>,
@@ -124,6 +134,8 @@ pub struct Reika {
 pub struct Options {
     /// Settings files; `None` for the standard system and user files.
     pub config: Option<reika_config::Layers>,
+    /// Animations on or off, over the settings (tests turn them off).
+    pub animations: Option<bool>,
     /// Socket name; `None` picks the first free `wayland-N`. Tests pass `Some("")` for no socket.
     pub socket: Option<String>,
     pub theme: Option<String>,
@@ -237,6 +249,10 @@ impl Reika {
             current_desk: 0,
             next_desk_id: 0,
             workspaces: crate::wayland::workspace::WorkspaceState::new(&dh_for_xwayland),
+            slide: None,
+            moving: None,
+            snap_preview: None,
+            preview_cache: Default::default(),
             focus_order: Vec::new(),
             switcher: None,
             frame_hover: None,
@@ -326,6 +342,9 @@ impl Reika {
             desk.hidden.retain(|(w, _)| w.alive());
         }
         self.refresh_workspaces();
+        if self.animating() {
+            self.needs_redraw = true;
+        }
         self.focus_order.retain(|w| w.alive());
         if self.needs_redraw {
             self.backend.schedule_redraw();

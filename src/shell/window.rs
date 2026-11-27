@@ -87,6 +87,28 @@ pub struct Resize {
     pub done: bool,
 }
 
+/// A window drawn sliding into its new place (moves and snaps, 140 ms).
+#[derive(Debug, Clone, Copy)]
+pub struct Anim {
+    /// Where it is drawn at the start, relative to its place.
+    pub from: Point<f64, Logical>,
+    pub start: std::time::Instant,
+    pub duration: std::time::Duration,
+}
+
+impl Anim {
+    /// The offset to draw with now; `None` once the animation is over.
+    pub fn offset(&self, now: std::time::Instant) -> Option<Point<f64, Logical>> {
+        let p = now.saturating_duration_since(self.start).as_secs_f64() / self.duration.as_secs_f64();
+        (p < 1.0).then(|| self.from.upscale(1.0 - ease_out(p)))
+    }
+}
+
+/// Cubic ease-out: fast start, gentle end (the design's motion is short and mechanical).
+pub fn ease_out(p: f64) -> f64 {
+    1.0 - (1.0 - p.clamp(0.0, 1.0)).powi(3)
+}
+
 #[derive(Debug, Default)]
 pub struct WindowData {
     pub restore: Option<Restore>,
@@ -101,6 +123,10 @@ pub struct WindowData {
     pub hover: Option<FramePart>,
     /// The desktop the window is on (`Desk::id`; 0 before it is mapped).
     pub desk: u32,
+    /// The tile the window is snapped to.
+    pub snap: Option<super::Snap>,
+    /// A move being animated: drawn offset from its place until it ends.
+    pub anim: Option<Anim>,
     /// Theme values the frame is drawn with.
     pub style: Option<FrameStyle>,
     frame: FrameCache,
@@ -440,7 +466,7 @@ impl ReikaWindow {
             client,
             scale: scale.x,
             active: self.is_activated(),
-            square: self.is_maximized(),
+            square: self.is_maximized() || self.data().snap.is_some(),
             hover: self.data().hover,
             title: self.title(),
         };
@@ -537,6 +563,11 @@ impl AsRenderElements<GlesRenderer> for ReikaWindow {
         scale: Scale<f64>,
         alpha: f32,
     ) -> Vec<C> {
+        let anim = self.data().anim;
+        let location = match anim.and_then(|a| a.offset(std::time::Instant::now())) {
+            Some(offset) => location + offset.to_physical(scale).to_i32_round(),
+            None => location,
+        };
         // Front to back: client (and its popups) above the frame.
         let mut elements: Vec<C> = AsRenderElements::<GlesRenderer>::render_elements::<WindowRenderElement>(
             &self.0, renderer, location, scale, alpha,

@@ -14,8 +14,9 @@
 
 mod desktops;
 pub mod grabs;
+mod snap;
 mod stack;
-mod window;
+pub(crate) mod window;
 
 use smithay::{
     desktop::space::SpaceElement,
@@ -25,10 +26,11 @@ use smithay::{
     utils::{IsAlive, Logical, Point, Rectangle, SERIAL_COUNTER, Serial, Size},
 };
 
-pub use desktops::{Desk, MAX_DESKS};
+pub use desktops::{Desk, MAX_DESKS, Slide};
+pub use snap::{Snap, Zone};
 pub use stack::{Hit, Slot};
 pub use window::{
-    BORDER, FramePart, ReikaWindow, Resize, Restore, WindowData, WindowRenderElement, frame_cursor,
+    Anim, BORDER, FramePart, ReikaWindow, Resize, Restore, WindowData, WindowRenderElement, frame_cursor,
     frame_extra,
 };
 
@@ -36,6 +38,8 @@ use crate::state::Reika;
 
 /// Offset between successive new windows on the same spot.
 const CASCADE: i32 = 32;
+/// Moves and snaps (design: 140 ms).
+const MOVE_ANIMATION: std::time::Duration = std::time::Duration::from_millis(140);
 
 impl Reika {
     /// The output a point is on, or the first output.
@@ -124,18 +128,33 @@ impl Reika {
             return;
         };
         let area = self.work_area(&output);
+        let rule = self.rule_for(&window);
+        if let Some([w, h]) = rule.size {
+            window.set_pending_size(Some((w.max(1), h.max(1)).into()));
+            window.send_configure();
+        }
         let loc = if window.is_fullscreen() {
             self.space.output_geometry(&output).unwrap_or_default().loc
         } else {
             // Maximized windows are placed as if not, so restoring has a place to go.
             // Assume a frame for placement until the client says otherwise:
-            // GTK sets up its decoration after the first commit.
-            let size = window.client_geometry().size + frame_extra(true, self.theme.titlebar_height);
-            let mut loc = area.loc + Point::from(((area.size.w - size.w) / 2, (area.size.h - size.h) / 2));
-            while self
-                .space
-                .elements()
-                .any(|w| self.space.element_location(w) == Some(loc))
+            // GTK sets up its decoration after the first commit (previous
+            // attempt: rules misplaced GTK windows).
+            let client = match rule.size {
+                Some([w, h]) => Size::from((w, h)),
+                None => window.client_geometry().size,
+            };
+            let size = client + frame_extra(true, self.theme.titlebar_height);
+            let centered = area.loc + Point::from(((area.size.w - size.w) / 2, (area.size.h - size.h) / 2));
+            let mut loc = match rule.position {
+                Some([x, y]) => area.loc + Point::from((x, y)),
+                None => centered,
+            };
+            while rule.position.is_none()
+                && self
+                    .space
+                    .elements()
+                    .any(|w| self.space.element_location(w) == Some(loc))
             {
                 loc += Point::from((CASCADE, CASCADE));
             }
@@ -161,7 +180,49 @@ impl Reika {
             });
             self.maximize_unsaved(&window);
         }
+        if rule.fullscreen == Some(true) {
+            self.fullscreen(&window, Some(output.clone()));
+        } else if rule.maximize == Some(true) && !wants_maximized {
+            self.maximize(&window);
+        } else if let Some(snap) = &rule.snap {
+            match snap.parse() {
+                Ok(snap) => self.snap_window(&window, snap, Some(output.clone())),
+                Err(e) => tracing::warn!("settings: window rule: {e}"),
+            }
+        }
+        // Not shown yet: nothing to animate from.
+        window.data().anim = None;
+        if let Some(desktop) = rule.desktop {
+            if (1..=self.desks.len()).contains(&desktop) {
+                if desktop - 1 != self.current_desk {
+                    // Opened elsewhere: not focused, next in Alt+Tab.
+                    self.move_to_desktop(&window, desktop - 1);
+                    let at = self.focus_order.len().min(1);
+                    self.focus_order.insert(at, window.clone());
+                    return;
+                }
+            } else {
+                tracing::warn!(
+                    desktop,
+                    desktops = self.desks.len(),
+                    "settings: window rule for a desktop that does not exist"
+                );
+            }
+        }
         self.focus_window(Some(&window), SERIAL_COUNTER.next_serial());
+    }
+
+    /// Every rule that matches a window, merged in order.
+    pub fn rule_for(&self, window: &ReikaWindow) -> crate::config::Rule {
+        let (app_id, title) = (window.app_id(), window.title());
+        let mut rule = crate::config::Rule::default();
+        for r in self.settings.rules.iter().filter(|r| r.matches(&app_id, &title)) {
+            rule.merge(r);
+        }
+        if rule != crate::config::Rule::default() {
+            tracing::info!(app_id, title, ?rule, "window rule");
+        }
+        rule
     }
 
     /// Puts a window's frame at `loc`. X11 windows are configured to match
@@ -180,6 +241,48 @@ impl Reika {
             }
         }
         self.needs_redraw = true;
+    }
+
+    /// Moves a window to `loc`, drawn sliding there from where it was
+    /// (140 ms; moves and snaps animate, `Snap and tiling` in the design).
+    pub fn place_animated(&mut self, window: &ReikaWindow, loc: Point<i32, Logical>) {
+        let old = self.space.element_location(window);
+        self.place(window, loc);
+        let Some(old) = old.filter(|o| *o != loc && self.animations()) else {
+            return;
+        };
+        let now = std::time::Instant::now();
+        // From where it is drawn now, if it was already moving.
+        let drawn = window.data().anim.and_then(|a| a.offset(now)).unwrap_or_default();
+        window.data().anim = Some(Anim {
+            from: (old - loc).to_f64() + drawn,
+            start: now,
+            duration: MOVE_ANIMATION,
+        });
+    }
+
+    /// Whether moves, snaps, and desktop switches animate.
+    pub fn animations(&self) -> bool {
+        self.options
+            .animations
+            .unwrap_or(self.settings.windows.animations)
+    }
+
+    /// Something is moving on screen; frames keep coming until it ends.
+    pub fn animating(&mut self) -> bool {
+        let now = std::time::Instant::now();
+        if self.slide.as_ref().is_some_and(|s| s.offset(now).is_none()) {
+            self.slide = None;
+        }
+        let mut any = self.slide.is_some();
+        for window in self.space.elements() {
+            let mut data = window.data();
+            if data.anim.is_some_and(|a| a.offset(now).is_none()) {
+                data.anim = None;
+            }
+            any |= data.anim.is_some();
+        }
+        any
     }
 
     /// Switches the theme: every frame is redrawn, windows keep their
@@ -205,8 +308,8 @@ impl Reika {
             if window.is_fullscreen() {
                 continue;
             }
-            if window.is_maximized() {
-                self.maximize(&window);
+            if window.is_maximized() || window.data().snap.is_some() {
+                self.refit(&window);
             } else if let Some(loc) = self.space.element_location(&window) {
                 self.place(&window, loc);
             }
@@ -314,7 +417,8 @@ impl Reika {
     }
 
     pub fn save_restore(&self, window: &ReikaWindow) {
-        if window.is_maximized() || window.is_fullscreen() {
+        // Snapped and maximized windows keep the geometry from before.
+        if window.is_maximized() || window.is_fullscreen() || window.data().snap.is_some() {
             return;
         }
         if let Some(loc) = self.space.element_location(window) {
@@ -337,11 +441,13 @@ impl Reika {
         };
         let area = self.work_area(&output);
         let extra = frame_extra(window.has_frame(), window.titlebar_height());
+        window.data().snap = None;
+        snap::set_tiled(window, &[]);
         window.set_pending_state(xdg_toplevel::State::Maximized, true);
         window.set_pending_state(xdg_toplevel::State::Fullscreen, false);
         window.set_pending_size(Some((area.size.w - extra.w, area.size.h - extra.h).into()));
         window.send_configure();
-        self.place(window, area.loc);
+        self.place_animated(window, area.loc);
         self.needs_redraw = true;
     }
 
@@ -351,7 +457,7 @@ impl Reika {
         window.set_pending_size(restore.map(|r| r.size));
         window.send_configure();
         if let Some(restore) = restore {
-            self.place(window, restore.loc);
+            self.place_animated(window, restore.loc);
         }
         self.needs_redraw = true;
     }
@@ -460,11 +566,12 @@ impl Reika {
             return;
         };
         self.grab_cursor = Some(smithay::input::pointer::CursorIcon::Move);
+        self.moving = Some(window.clone());
         let grab = grabs::MoveGrab {
             start,
             window: window.clone(),
             initial_loc: initial,
-            restore_on_drag: window.is_maximized(),
+            restore_on_drag: window.is_maximized() || window.data().snap.is_some(),
         };
         self.seat
             .get_pointer()
@@ -484,6 +591,7 @@ impl Reika {
             return;
         };
         let initial_size = window.client_geometry().size;
+        self.leave_tile(window);
         window.data().resize = Some(Resize {
             edges,
             initial_loc,

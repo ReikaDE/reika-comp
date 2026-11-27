@@ -26,6 +26,8 @@ pub const BTN_LEFT: u32 = 0x110;
 
 /// Longest gap between the presses of a double click on a title bar.
 const DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(400);
+/// Farthest apart the presses of a double click may be, logical pixels.
+const DOUBLE_CLICK_DISTANCE: f64 = 6.0;
 
 /// What the pointer is over: a client surface with its origin, or a window's frame part.
 type PointerTarget = (
@@ -124,6 +126,22 @@ impl Reika {
             Action::Maximize => {
                 if let Some(window) = self.focused_window() {
                     self.toggle_maximize(&window);
+                }
+            }
+            Action::Snap(snap) => {
+                if let Some(window) = self.focused_window() {
+                    match snap {
+                        Some(snap) => self.snap_window(&window, snap, None),
+                        None if !window.pending_has(smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::Maximized) => {
+                            self.maximize(&window)
+                        }
+                        None => {}
+                    }
+                }
+            }
+            Action::Restore => {
+                if let Some(window) = self.focused_window() {
+                    self.restore_window(&window);
                 }
             }
             Action::Minimize => {
@@ -304,14 +322,15 @@ impl Reika {
                         FramePart::Title => {
                             // A second press within the double-click time toggles maximize.
                             let now = std::time::Instant::now();
-                            let double = self
-                                .last_title_press
-                                .take()
-                                .is_some_and(|(w, at)| w == window && now.duration_since(at) < DOUBLE_CLICK);
+                            let double = self.last_title_press.take().is_some_and(|(w, at, p)| {
+                                w == window
+                                    && now.duration_since(at) < DOUBLE_CLICK
+                                    && (pos - p).x.hypot((pos - p).y) < DOUBLE_CLICK_DISTANCE
+                            });
                             if double {
                                 self.toggle_maximize(&window);
                             } else {
-                                self.last_title_press = Some((window.clone(), now));
+                                self.last_title_press = Some((window.clone(), now, pos));
                                 self.start_move(&window, start, serial);
                             }
                         }

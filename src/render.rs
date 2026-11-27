@@ -22,8 +22,10 @@ use smithay::{
     wayland::compositor::with_states,
 };
 
+use smithay::{desktop::space::SpaceElement, utils::Rectangle};
+
 use crate::{
-    shell::{Slot, WindowRenderElement},
+    shell::{ReikaWindow, Slot, WindowRenderElement},
     state::Reika,
 };
 
@@ -104,13 +106,7 @@ pub fn output_elements(
     // Layers and windows in the stacking order (`shell::stack`).
     for slot in state.stacking(output) {
         match slot {
-            Slot::Windows => elements.extend(
-                state
-                    .space
-                    .render_elements_for_region(renderer, &output_geo, scale, 1.0)
-                    .into_iter()
-                    .map(OutputRenderElement::Window),
-            ),
+            Slot::Windows => elements.extend(window_elements(state, renderer, output, output_geo, scale)),
             Slot::Layer(layer) => {
                 let map = layer_map_for_output(output);
                 for surface in map.layers_on(layer).rev() {
@@ -130,6 +126,108 @@ pub fn output_elements(
         }
     }
     elements
+}
+
+/// Windows on an output, front to back, with the snap preview right under
+/// the window being moved, and during a desktop switch the windows left
+/// behind sliding out while the shown ones slide in.
+fn window_elements(
+    state: &Reika,
+    renderer: &mut GlesRenderer,
+    output: &Output,
+    output_geo: Rectangle<i32, Logical>,
+    scale: f64,
+) -> Vec<OutputRenderElement> {
+    let mut out = Vec::new();
+    let slide = state
+        .slide
+        .as_ref()
+        .and_then(|s| s.offset(std::time::Instant::now()).map(|e| (s, e)));
+    let width = output_geo.size.w as f64;
+    let (shift_in, shift_out) = match slide {
+        Some((s, e)) => {
+            let dir = if s.forward { 1.0 } else { -1.0 };
+            (dir * width * (1.0 - e), -dir * width * e)
+        }
+        None => (0.0, 0.0),
+    };
+    let mut preview = state
+        .snap_preview
+        .as_ref()
+        .filter(|(o, _)| o == output)
+        .map(|(o, zone)| state.zone_rect(o, *zone));
+    for window in state.space.elements().rev() {
+        if state.moving.as_ref() != Some(window)
+            && let Some(rect) = preview.take()
+        {
+            push_preview(state, renderer, &mut out, rect, output_geo, scale);
+        }
+        if let Some(loc) = state.space.element_location(window) {
+            push_window(renderer, &mut out, window, loc, output_geo, scale, shift_in);
+        }
+    }
+    if let Some(rect) = preview {
+        push_preview(state, renderer, &mut out, rect, output_geo, scale);
+    }
+    if let Some((s, _)) = slide {
+        for (window, loc) in s.outgoing.iter().rev() {
+            push_window(renderer, &mut out, window, *loc, output_geo, scale, shift_out);
+        }
+    }
+    out
+}
+
+/// A window whose frame is at `loc`, drawn `shift` logical pixels to the right.
+fn push_window(
+    renderer: &mut GlesRenderer,
+    out: &mut Vec<OutputRenderElement>,
+    window: &ReikaWindow,
+    loc: Point<i32, Logical>,
+    output_geo: Rectangle<i32, Logical>,
+    scale: f64,
+    shift: f64,
+) {
+    // The element's own origin (its geometry starts inside the shadow margin).
+    let origin = loc - SpaceElement::geometry(window).loc;
+    let mut bbox = SpaceElement::bbox(window);
+    bbox.loc += origin + Point::from((shift.round() as i32, 0));
+    if !bbox.overlaps(output_geo) {
+        return;
+    }
+    let at = ((origin - output_geo.loc).to_f64() + Point::from((shift, 0.0)))
+        .to_physical(scale)
+        .to_i32_round();
+    out.extend(
+        AsRenderElements::<GlesRenderer>::render_elements::<WindowRenderElement>(
+            window,
+            renderer,
+            at,
+            Scale::from(scale),
+            1.0,
+        )
+        .into_iter()
+        .map(OutputRenderElement::Window),
+    );
+}
+
+fn push_preview(
+    state: &Reika,
+    renderer: &mut GlesRenderer,
+    out: &mut Vec<OutputRenderElement>,
+    rect: Rectangle<i32, Logical>,
+    output_geo: Rectangle<i32, Logical>,
+    scale: f64,
+) {
+    let physical = Rectangle::new(
+        (rect.loc - output_geo.loc).to_physical_precise_round(scale),
+        rect.size.to_physical_precise_round(scale),
+    );
+    let style = crate::decoration::FrameStyle::from_theme(&state.theme);
+    let mut cache = state.preview_cache.borrow_mut();
+    match crate::decoration::preview_element(renderer, &style, &mut cache, physical, scale) {
+        Ok(element) => out.push(OutputRenderElement::Window(WindowRenderElement::Frame(element))),
+        Err(e) => tracing::warn!("snap preview: {e:?}"),
+    }
 }
 
 fn cursor_hotspot(

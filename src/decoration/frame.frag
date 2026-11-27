@@ -30,6 +30,7 @@ uniform vec4 u_client;
 uniform vec4 u_line_color;
 uniform vec4 u_glow;        // cyan-glow; a = 0 when inactive
 uniform float u_glow_sigma;
+uniform float u_glow_outside; // 1: glow and shadow only outside the shape
 uniform vec4 u_shadow;      // shade
 uniform vec2 u_shadow_offset;
 uniform float u_shadow_sigma;
@@ -104,6 +105,10 @@ void main() {
 
     // Frame: outline color where the inner surface is not.
     float frame_cov = coverage(d_outer);
+    // The snap preview's glow falls outside it only (CSS box-shadow), so its
+    // translucent inside is not tinted by its own glow. Windows are opaque
+    // inside and keep the drop-shadow look of the design.
+    col *= 1.0 - frame_cov * u_glow_outside;
     float inner_cov = coverage(d_inner);
     vec4 surface = p.y < u_title_bottom ? u_title : u_client;
     if (p.y >= a.y + u_border && p.y < a.y + u_border + u_line) surface = u_line_color;
