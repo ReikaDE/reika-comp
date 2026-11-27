@@ -1210,6 +1210,7 @@ version = "0.1.0"
 dependencies = [
  "cosmic-text",
  "png 0.18.1",
+ "reika-config",
  "serde",
  "smithay",
  "tempfile",
@@ -1223,6 +1224,16 @@ dependencies = [
  "wayland-protocols-wlr",
  "x11rb",
  "xcursor",
+]
+
+[[package]]
+name = "reika-config"
+version = "0.1.0"
+dependencies = [
+ "rustix 1.1.6",
+ "serde",
+ "tempfile",
+ "toml",
 ]
 
 [[package]]

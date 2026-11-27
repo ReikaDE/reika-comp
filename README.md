@@ -6,7 +6,8 @@ Smithay (the `ReikaDE/smithay` fork at the revision pinned in
 
 ## Status
 
-Phase 1, milestones 1 (nested window manager) and 2 (clients):
+Phase 1, milestones 1 (nested window manager) and 2 (clients), and the
+first part of milestone 3 (behavior):
 
 - winit (nested) and headless backends; KMS comes later in Phase 1
 - `xdg-shell` toplevels and popups; placement, focus and activation,
@@ -31,6 +32,8 @@ Phase 1, milestones 1 (nested window manager) and 2 (clients):
   hints; menus and tooltips where the X server put them; fullscreen,
   including undecorated output-sized windows and
   `_NET_WM_FULLSCREEN_MONITORS`; clipboard and primary selection both ways
+- settings in layered TOML files, applied when saved (theme, cursor,
+  keyboard layout and repeat, key bindings)
 
 ## Building
 
@@ -55,7 +58,7 @@ cargo run -- -c alacritty
 | `--backend winit\|headless` | Backend (default: winit inside another session) |
 | `--output WxH[@HZ][*SCALE][+X,Y]` | Headless output; repeatable |
 | `--socket NAME` | Wayland socket name |
-| `--theme ID` | Theme from `reika-theme` (default `night`) |
+| `--theme ID` | Theme from `reika-theme`, over the settings |
 | `-c`, `--command CMD` | Start a program once the compositor is ready; repeatable |
 | `--screenshot SECONDS:PATH` | Save the frame after SECONDS as PNG (development) |
 | `--no-xwayland` | Do not start Xwayland |
@@ -63,15 +66,43 @@ cargo run -- -c alacritty
 
 Environment: `XCURSOR_THEME` and `XCURSOR_SIZE` (also passed to started
 programs), `REIKA_SCALE` (nested output scale), `REIKA_XKB_LAYOUT` and
-`REIKA_XKB_MODEL` (for example `jp` and `jp106`), `REIKA_THEME_DIR`,
+`REIKA_XKB_MODEL` (over the settings), `REIKA_CONFIG_DIR` (settings from
+`DIR/comp/config.toml`), `REIKA_THEME_DIR`,
 `REIKA_HEADLESS_GPU=1` (headless on a hardware EGL device instead of Mesa's
 software one), `RUST_LOG`.
 
 Logs go to stderr and to `$XDG_STATE_HOME/reika/comp.log` (the previous run's
 log is kept as `comp.log.old`).
 
-Key bindings so far: Alt+Tab and Alt+Shift+Tab (every window, minimized ones
-included), Alt+F4 (close), Ctrl+Alt+Backspace (quit).
+## Settings
+
+Settings are read from the built-in defaults, then
+`/usr/share/reika/comp/config.toml`, then `~/.config/reika/comp/config.toml`
+(or under `$XDG_CONFIG_HOME`), each overriding the one before key by key.
+Write only the keys you change. Saved changes apply at once; a file with a
+mistake is reported in the log with its line and column, and the settings in
+effect stay. [`resources/config.toml`](resources/config.toml) is the defaults
+file, with every setting explained, including the key binding syntax and
+actions.
+
+Default key bindings: Alt+Tab and Alt+Shift+Tab (every window, minimized ones
+included), Alt+\` and Alt+Shift+\` (windows of the focused app), Alt+F4
+(close), Ctrl+Alt+Backspace (quit), and volume and brightness keys (through
+`wpctl` and `brightnessctl`). For example:
+
+```toml
+[keyboard]
+layout = "jp"
+model = "jp106"
+
+[bindings]
+"Meta" = "spawn fuzzel"
+"Meta+Return" = "spawn alacritty"
+"Ctrl+Alt+BackSpace" = "none"
+```
+
+The settings library is the `reika-config` crate in `config/` (MIT), to be
+shared with other Reika components.
 
 Window titles use the theme's UI font (Chakra Petch, from `reika-fonts`) with
 the system's Japanese fallback; without it installed they use a system sans.
@@ -96,4 +127,5 @@ See `CONTRIBUTING.md` for the rules every Reika repository follows.
 ## License
 
 `GPL-3.0-or-later`, see `LICENSES/`. `resources/fallback-theme.toml` and
-`tests/data/theme/` are copies of `reika-theme` output under MIT.
+`tests/data/theme/` are copies of `reika-theme` output under MIT; the
+`reika-config` library in `config/` is MIT.

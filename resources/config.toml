@@ -1,0 +1,77 @@
+# SPDX-FileCopyrightText: 2026 ReikaDE contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Reika compositor settings: the built-in defaults.
+#
+# Your own settings go in ~/.config/reika/comp/config.toml (or
+# $XDG_CONFIG_HOME/reika/comp/config.toml). Write only the keys you change;
+# everything else keeps the value here. Changes apply when the file is saved.
+# A file with a mistake is reported in the log with its line and column, and
+# the settings in effect stay as they were.
+#
+# Distributions may override keys in /usr/share/reika/comp/config.toml. Do
+# not copy this whole file there: an old copy would override newer defaults.
+
+# Settings version this file is written for.
+version = 1
+
+[appearance]
+# Theme ID from reika-theme: "night" (dark) or "smog" (light).
+theme = "night"
+
+[cursor]
+# XCursor theme. Empty: XCURSOR_THEME, then "default". Programs started by
+# the compositor get the theme and size in XCURSOR_THEME and XCURSOR_SIZE.
+theme = ""
+# Size in logical pixels. 0: XCURSOR_SIZE, then 24.
+size = 0
+
+[keyboard]
+# xkb keymap. Empty values use xkb's defaults (XKB_DEFAULT_LAYOUT and so on,
+# then "us"). Examples: layout = "jp", model = "jp106";
+# layout = "us,jp", options = "grp:alt_shift_toggle".
+layout = ""
+variant = ""
+model = ""
+options = ""
+# Milliseconds a key is held before it repeats, and repeats per second.
+repeat-delay = 600
+repeat-rate = 25
+
+# Key bindings: "Modifiers+Key" = "action".
+#
+# Modifiers are Ctrl, Alt, Shift, and Meta (the Windows key), in any order.
+# Keys are xkb key names: Tab, F4, Left, Return, a, grave,
+# XF86AudioRaiseVolume. Keys are matched as they are on a Latin layout, so
+# bindings keep working with other layouts. "Meta" on its own is a tap of
+# Meta: pressed and released with nothing else in between.
+#
+# Actions:
+#   switch-next, switch-previous  Window switcher, most recently used first,
+#                                 minimized windows included; ends when the
+#                                 binding's modifiers are released
+#   switch-app, switch-app-previous
+#                                 The same, among windows of the focused app
+#   close                         Close the focused window
+#   maximize, minimize, fullscreen
+#                                 Toggle these for the focused window
+#   spawn COMMAND                 Run COMMAND with /bin/sh
+#   quit                          Quit the compositor
+#   none                          No binding: removes one set in a lower layer
+#
+# Keys bound here go to the compositor, not to the focused program.
+[bindings]
+"Alt+Tab" = "switch-next"
+"Alt+Shift+Tab" = "switch-previous"
+"Alt+grave" = "switch-app"
+"Alt+Shift+grave" = "switch-app-previous"
+"Alt+F4" = "close"
+"Ctrl+Alt+BackSpace" = "quit"
+# The launcher arrives with reika-shell; until then, for example:
+# "Meta" = "spawn fuzzel"
+"XF86AudioRaiseVolume" = "spawn wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+"
+"XF86AudioLowerVolume" = "spawn wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-"
+"XF86AudioMute" = "spawn wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"
+"XF86AudioMicMute" = "spawn wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle"
+"XF86MonBrightnessUp" = "spawn brightnessctl set 5%+"
+"XF86MonBrightnessDown" = "spawn brightnessctl set 5%-"

@@ -4,6 +4,7 @@
 //! Reika DE's Wayland compositor.
 
 pub mod backend;
+pub mod config;
 pub mod cursor;
 pub mod decoration;
 pub mod focus;
@@ -18,4 +19,5 @@ pub mod theme;
 mod wayland;
 pub mod xwayland;
 
+pub use reika_config;
 pub use state::{Options, Reika};

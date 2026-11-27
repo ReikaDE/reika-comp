@@ -1,0 +1,427 @@
+// SPDX-FileCopyrightText: 2026 ReikaDE contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The compositor's settings (`resources/config.toml` documents each one),
+//! their key bindings, and reloading them when a file changes.
+
+use std::collections::{BTreeMap, HashMap};
+
+use reika_config::{Layers, Loaded, Schema, Watcher};
+use serde::Deserialize;
+use smithay::{
+    input::keyboard::{Keysym, ModifiersState, XkbConfig, xkb},
+    reexports::calloop::{Interest, Mode, PostAction, generic::Generic},
+};
+
+use crate::state::Reika;
+
+pub const DEFAULTS: &str = include_str!("../resources/config.toml");
+
+pub const SCHEMA: Schema<'static> = Schema {
+    defaults: DEFAULTS,
+    version: 1,
+    free_tables: &["bindings"],
+};
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Settings {
+    pub version: i64,
+    pub appearance: Appearance,
+    pub cursor: Cursor,
+    pub keyboard: Keyboard,
+    pub bindings: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Appearance {
+    pub theme: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Cursor {
+    pub theme: String,
+    pub size: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Keyboard {
+    pub layout: String,
+    pub variant: String,
+    pub model: String,
+    pub options: String,
+    pub repeat_delay: i32,
+    pub repeat_rate: i32,
+}
+
+impl Settings {
+    /// The built-in defaults.
+    pub fn builtin() -> Settings {
+        reika_config::load(&SCHEMA, &Layers::none())
+            .expect("built-in settings")
+            .value
+    }
+
+    /// Loads every layer.
+    pub fn load(layers: &Layers) -> Result<Loaded<Settings>, reika_config::Error> {
+        reika_config::load::<Settings>(&SCHEMA, layers)
+    }
+
+    /// Loads every layer, logging warnings.
+    pub fn load_logged(layers: &Layers) -> Result<Settings, reika_config::Error> {
+        let Loaded { value, warnings } = Settings::load(layers)?;
+        for warning in warnings {
+            tracing::warn!("settings: {warning}");
+        }
+        Ok(value)
+    }
+}
+
+impl Keyboard {
+    pub fn xkb(&self) -> XkbConfig<'_> {
+        XkbConfig {
+            layout: &self.layout,
+            variant: &self.variant,
+            model: &self.model,
+            options: (!self.options.is_empty()).then(|| self.options.clone()),
+            ..Default::default()
+        }
+    }
+}
+
+/// Compositor actions bound to keys.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    /// The window switcher: forward or backward, among every window or the
+    /// focused app's.
+    Switch {
+        backward: bool,
+        same_app: bool,
+    },
+    Close,
+    Maximize,
+    Minimize,
+    Fullscreen,
+    Spawn(String),
+    Quit,
+}
+
+impl std::str::FromStr for Action {
+    type Err = String;
+
+    /// Parses an action; "none" is not one (see [`Bindings::parse`]).
+    fn from_str(s: &str) -> Result<Action, String> {
+        let s = s.trim();
+        let (name, arg) = s.split_once(char::is_whitespace).unwrap_or((s, ""));
+        let arg = arg.trim();
+        let switch = |backward, same_app| Action::Switch { backward, same_app };
+        let action = match name {
+            "switch-next" => switch(false, false),
+            "switch-previous" => switch(true, false),
+            "switch-app" => switch(false, true),
+            "switch-app-previous" => switch(true, true),
+            "close" => Action::Close,
+            "maximize" => Action::Maximize,
+            "minimize" => Action::Minimize,
+            "fullscreen" => Action::Fullscreen,
+            "quit" => Action::Quit,
+            "spawn" if arg.is_empty() => return Err("spawn needs a command".into()),
+            "spawn" => return Ok(Action::Spawn(arg.to_string())),
+            _ => return Err(format!("unknown action {name:?}")),
+        };
+        if !arg.is_empty() {
+            return Err(format!("{name} takes no argument"));
+        }
+        Ok(action)
+    }
+}
+
+/// Modifiers a binding needs: exactly these are held.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct Mods {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub meta: bool,
+}
+
+impl From<&ModifiersState> for Mods {
+    fn from(m: &ModifiersState) -> Mods {
+        Mods {
+            ctrl: m.ctrl,
+            alt: m.alt,
+            shift: m.shift,
+            meta: m.logo,
+        }
+    }
+}
+
+/// Key bindings, parsed.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Bindings {
+    keys: HashMap<(Mods, Keysym), Action>,
+    /// A tap of Meta.
+    pub meta_tap: Option<Action>,
+}
+
+impl Bindings {
+    /// Parses the `[bindings]` table. Entries that cannot be used are
+    /// skipped with a warning; the rest still apply.
+    pub fn parse(table: &BTreeMap<String, String>) -> Bindings {
+        let mut bindings = Bindings::default();
+        let mut removed = Vec::new();
+        for (keys, action) in table {
+            let action = match action.trim() {
+                "none" => None,
+                a => match a.parse::<Action>() {
+                    Ok(a) => Some(a),
+                    Err(e) => {
+                        tracing::warn!("settings: binding {keys:?}: {e}; skipped");
+                        continue;
+                    }
+                },
+            };
+            if keys.trim().eq_ignore_ascii_case("meta") {
+                bindings.meta_tap = action;
+                continue;
+            }
+            let combo = match parse_keys(keys) {
+                Ok(combo) => combo,
+                Err(e) => {
+                    tracing::warn!("settings: binding {keys:?}: {e}; skipped");
+                    continue;
+                }
+            };
+            match action {
+                Some(a) => {
+                    if let Some(old) = bindings.keys.insert(combo, a) {
+                        tracing::warn!("settings: {keys:?} is bound twice; {old:?} is dropped");
+                    }
+                }
+                None => removed.push(combo),
+            }
+        }
+        // "none" wins over another spelling of the same keys, whatever the order.
+        for combo in removed {
+            bindings.keys.remove(&combo);
+        }
+        bindings
+    }
+
+    /// The action for a key with these modifiers held. `sym` is the key's
+    /// symbol on a Latin layout, without modifiers.
+    pub fn get(&self, mods: Mods, sym: Keysym) -> Option<&Action> {
+        self.keys.get(&(mods, sym))
+    }
+}
+
+/// Parses "Ctrl+Alt+BackSpace".
+fn parse_keys(text: &str) -> Result<(Mods, Keysym), String> {
+    let mut parts: Vec<&str> = text.split('+').map(str::trim).collect();
+    let key = parts.pop().filter(|k| !k.is_empty()).ok_or("no key")?;
+    let mut mods = Mods::default();
+    for part in parts {
+        match part.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => mods.ctrl = true,
+            "alt" => mods.alt = true,
+            "shift" => mods.shift = true,
+            "meta" | "super" | "logo" => mods.meta = true,
+            _ => return Err(format!("unknown modifier {part:?}")),
+        }
+    }
+    let sym = xkb::keysym_from_name(key, xkb::KEYSYM_CASE_INSENSITIVE);
+    if sym.raw() == xkb::keysyms::KEY_NoSymbol {
+        return Err(format!("unknown key {key:?}"));
+    }
+    Ok((mods, sym))
+}
+
+impl Reika {
+    /// Watches the settings files and reloads them when they change.
+    pub fn watch_settings(&mut self) {
+        let watcher = match Watcher::new(&self.config_layers) {
+            Ok(w) => w,
+            Err(e) => {
+                tracing::warn!("settings will not reload on change: {e}");
+                return;
+            }
+        };
+        let source = Generic::new(watcher, Interest::READ, Mode::Level);
+        let inserted = self.loop_handle.insert_source(source, |_, watcher, state| {
+            // Safety: the watcher is not dropped while the source exists.
+            if unsafe { watcher.get_mut() }.changed() {
+                state.reload_settings();
+            }
+            Ok(PostAction::Continue)
+        });
+        if let Err(e) = inserted {
+            tracing::warn!("settings will not reload on change: {e}");
+        }
+    }
+
+    /// Loads the settings again; on an error the current ones stay. One
+    /// save can be reported more than once; each result is logged once.
+    pub fn reload_settings(&mut self) {
+        match Settings::load(&self.config_layers) {
+            Ok(loaded) => {
+                self.settings_error = None;
+                if loaded.value == self.settings {
+                    return;
+                }
+                for warning in loaded.warnings {
+                    tracing::warn!("settings: {warning}");
+                }
+                tracing::info!("settings changed; applying");
+                self.apply_settings(loaded.value);
+            }
+            Err(e) => {
+                let message = e.to_string();
+                if self.settings_error.as_ref() != Some(&message) {
+                    tracing::error!("settings: {message}; keeping the settings in effect");
+                    self.settings_error = Some(message);
+                }
+            }
+        }
+    }
+
+    /// Applies changed settings without a restart. Command-line options
+    /// still win.
+    pub fn apply_settings(&mut self, settings: Settings) {
+        let old_theme = self.theme_id();
+        let old = std::mem::replace(&mut self.settings, settings);
+        let new = &self.settings.clone();
+        self.bindings = Bindings::parse(&new.bindings);
+
+        // Compared as asked for: a missing theme loads the fallback, whose ID differs.
+        if self.theme_id() != old_theme {
+            self.set_theme(crate::theme::Theme::load(
+                &self.theme_id(),
+                self.options.theme_dir.as_deref(),
+            ));
+        }
+        if old.cursor != new.cursor {
+            let (theme, size) = self.cursor_setting();
+            *self.cursors.borrow_mut() =
+                crate::cursor::Cursors::new(theme, size, self.options.cursor_path.clone());
+            self.needs_redraw = true;
+        }
+        let keyboard = self.seat.get_keyboard().expect("keyboard");
+        if old.keyboard.repeat_delay != new.keyboard.repeat_delay
+            || old.keyboard.repeat_rate != new.keyboard.repeat_rate
+        {
+            keyboard.change_repeat_info(new.keyboard.repeat_rate, new.keyboard.repeat_delay);
+        }
+        let keymap = |k: &Keyboard| {
+            (
+                k.layout.clone(),
+                k.variant.clone(),
+                k.model.clone(),
+                k.options.clone(),
+            )
+        };
+        if keymap(&old.keyboard) != keymap(&new.keyboard) {
+            let settings = self.keyboard_setting();
+            if let Err(e) = keyboard.set_xkb_config(self, settings.xkb()) {
+                tracing::error!(
+                    ?settings,
+                    "settings: keyboard layout: {e:?}; keeping the current one"
+                );
+            }
+        }
+    }
+
+    /// The theme ID in effect.
+    pub fn theme_id(&self) -> String {
+        self.options
+            .theme
+            .clone()
+            .unwrap_or_else(|| self.settings.appearance.theme.clone())
+    }
+
+    /// Cursor theme and size in effect (`None`: environment, then default).
+    pub fn cursor_setting(&self) -> (Option<String>, Option<u32>) {
+        let c = &self.settings.cursor;
+        (
+            self.options
+                .cursor_theme
+                .clone()
+                .or((!c.theme.is_empty()).then(|| c.theme.clone())),
+            self.options.cursor_size.or((c.size > 0).then_some(c.size)),
+        )
+    }
+
+    /// Keyboard settings in effect.
+    pub fn keyboard_setting(&self) -> Keyboard {
+        let mut k = self.settings.keyboard.clone();
+        if !self.options.xkb_layout.is_empty() {
+            k.layout = self.options.xkb_layout.clone();
+        }
+        if !self.options.xkb_model.is_empty() {
+            k.model = self.options.xkb_model.clone();
+        }
+        k
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builtin_defaults_load_and_bind() {
+        let s = Settings::builtin();
+        assert_eq!(s.appearance.theme, "night");
+        assert_eq!(s.keyboard.repeat_rate, 30);
+        let b = Bindings::parse(&s.bindings);
+        let alt = Mods {
+            alt: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            b.get(alt, Keysym::Tab),
+            Some(&Action::Switch {
+                backward: false,
+                same_app: false
+            })
+        );
+        assert_eq!(b.get(alt, Keysym::F4), Some(&Action::Close));
+        assert!(b.meta_tap.is_none());
+        // Every built-in binding parses.
+        assert_eq!(b.keys.len(), s.bindings.len());
+    }
+
+    #[test]
+    fn binding_syntax() {
+        let table: BTreeMap<String, String> = [
+            ("ctrl+SHIFT+q", "close"),
+            ("Meta", "spawn fuzzel --dmenu"),
+            ("Meta+A", "maximize"),
+            ("Alt+F4", "none"),
+            ("Hyper+x", "close"),
+            ("Ctrl+NoSuchKey", "close"),
+            ("Ctrl+x", "dance"),
+            ("Ctrl+y", "close now"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let b = Bindings::parse(&table);
+        let m = |ctrl, shift, meta| Mods {
+            ctrl,
+            alt: false,
+            shift,
+            meta,
+        };
+        assert_eq!(b.get(m(true, true, false), Keysym::q), Some(&Action::Close));
+        assert_eq!(
+            b.get(m(false, false, true), Keysym::a),
+            Some(&Action::Maximize),
+            "letters fold"
+        );
+        assert_eq!(b.meta_tap, Some(Action::Spawn("fuzzel --dmenu".into())));
+        assert_eq!(b.keys.len(), 2, "bad entries skipped: {b:?}");
+    }
+}

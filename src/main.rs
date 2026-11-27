@@ -17,16 +17,22 @@ Options:
   --backend winit|headless   Backend (default: winit inside another session)
   --output SPEC              Headless output, WIDTHxHEIGHT[@HZ][*SCALE][+X,Y]; repeatable
   --socket NAME              Wayland socket name (default: first free wayland-N)
-  --theme ID                 Theme ID (default: night)
+  --theme ID                 Theme ID, over the settings
   -c, --command CMD          Run CMD in the session once the compositor is ready; repeatable
   --screenshot SECONDS:PATH  Development: save the frame after SECONDS as PNG
   --no-xwayland              Do not start Xwayland
   --script FILE              Development: run a script of input and checks (see src/script.rs)
   -h, --help                 Show this help
 
+Settings:
+  Built-in defaults, then /usr/share/reika/comp/config.toml, then
+  ~/.config/reika/comp/config.toml, key by key; saved changes apply at once.
+  The defaults, with every setting explained, are resources/config.toml.
+
 Environment:
+  REIKA_CONFIG_DIR           Use DIR/comp/config.toml instead of ~/.config/reika/...
   REIKA_SCALE                Nested output scale (default 1)
-  REIKA_XKB_LAYOUT, REIKA_XKB_MODEL   Keyboard layout and model (for example jp, jp106)
+  REIKA_XKB_LAYOUT, REIKA_XKB_MODEL   Keyboard layout and model, over the settings
   RUST_LOG                   Log filter (default info)
 ";
 

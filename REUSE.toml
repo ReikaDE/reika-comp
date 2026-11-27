@@ -15,6 +15,13 @@ precedence = "override"
 SPDX-FileCopyrightText = "2026 ReikaDE contributors"
 SPDX-License-Identifier = "MIT"
 
+# The compositor's built-in settings, documented (part of the program).
+[[annotations]]
+path = "resources/config.toml"
+precedence = "override"
+SPDX-FileCopyrightText = "2026 ReikaDE contributors"
+SPDX-License-Identifier = "GPL-3.0-or-later"
+
 [[annotations]]
 path = "tests/data/theme/*.toml"
 precedence = "override"

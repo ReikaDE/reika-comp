@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["."]
+members = [".", "config"]
+default-members = [".", "config"]
 
 [workspace.package]
 edition = "2024"
@@ -21,6 +22,7 @@ repository.workspace = true
 
 [dependencies]
 png = "0.18"
+reika-config = { path = "config" }
 cosmic-text = "0.19"
 serde = { version = "1", features = ["derive"] }
 tiny-skia = "0.11"

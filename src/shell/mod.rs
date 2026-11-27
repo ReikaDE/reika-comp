@@ -177,6 +177,37 @@ impl Reika {
         self.needs_redraw = true;
     }
 
+    /// Switches the theme: every frame is redrawn, windows keep their
+    /// place, and maximized ones are fitted again (the title bar height may
+    /// differ).
+    pub fn set_theme(&mut self, theme: crate::theme::Theme) {
+        tracing::info!(theme = theme.id, "theme");
+        self.theme = theme;
+        let style = crate::decoration::FrameStyle::from_theme(&self.theme);
+        let all: Vec<ReikaWindow> = self
+            .space
+            .elements()
+            .chain(&self.minimized)
+            .chain(&self.unmapped)
+            .cloned()
+            .collect();
+        for window in &all {
+            window.set_style(style.clone());
+        }
+        let mapped: Vec<ReikaWindow> = self.space.elements().cloned().collect();
+        for window in mapped {
+            if window.is_fullscreen() {
+                continue;
+            }
+            if window.is_maximized() {
+                self.maximize(&window);
+            } else if let Some(loc) = self.space.element_location(&window) {
+                self.place(&window, loc);
+            }
+        }
+        self.needs_redraw = true;
+    }
+
     /// Raises a window. Never changes activation (Smithay's
     /// `raise_element(_, true)` did, without a configure).
     pub fn raise(&mut self, window: &ReikaWindow) {

@@ -78,8 +78,10 @@ impl Fixture {
         let no_cursors = std::env::temp_dir().join("reika-test-no-cursors");
         let options = Options {
             socket: Some(String::new()),
+            // Never the user's own settings files.
+            config: options.config.or(Some(reika_comp::reika_config::Layers::none())),
             cursor_path: options.cursor_path.or(Some(no_cursors)),
-            theme: options.theme.or(Some("night".into())),
+            theme: options.theme,
             theme_dir: Some(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/theme")),
             ..options
         };
@@ -320,6 +322,10 @@ pub struct ClientState {
     pub windows: Vec<WindowEvents>,
     /// Keyboard focus: the surface protocol id, or none.
     pub keyboard_focus: Option<u32>,
+    /// Key events received: (evdev code, pressed).
+    pub keys: Vec<(u32, bool)>,
+    /// Keymaps received.
+    pub keymaps: u32,
     pub pointer_focus: Option<u32>,
     pub pointer_serial: u32,
     pub popup_serial: Option<u32>,
@@ -697,6 +703,10 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for ClientState {
                 state.keyboard_focus = Some(surface.id().protocol_id())
             }
             wl_keyboard::Event::Leave { .. } => state.keyboard_focus = None,
+            wl_keyboard::Event::Key { key, state: s, .. } => state
+                .keys
+                .push((key, s == WEnum::Value(wl_keyboard::KeyState::Pressed))),
+            wl_keyboard::Event::Keymap { .. } => state.keymaps += 1,
             _ => {}
         }
     }

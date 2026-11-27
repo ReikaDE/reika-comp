@@ -135,6 +135,13 @@ impl ReikaWindow {
         window
     }
 
+    /// Draws the frame with new theme values from the next frame on.
+    pub fn set_style(&self, style: FrameStyle) {
+        let mut data = self.data();
+        data.style = Some(style);
+        data.frame = FrameCache::default();
+    }
+
     /// The xdg toplevel of a Wayland window.
     pub fn xdg(&self) -> Option<&ToplevelSurface> {
         self.0.toplevel()

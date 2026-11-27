@@ -7,7 +7,7 @@ use smithay::utils::IsAlive;
 
 use smithay::{
     desktop::{PopupManager, Space},
-    input::{Seat, SeatState, keyboard::XkbConfig, pointer::CursorImageStatus},
+    input::{Seat, SeatState, pointer::CursorImageStatus},
     output::Output,
     reexports::{
         calloop::{Interest, LoopHandle, LoopSignal, Mode, PostAction, generic::Generic},
@@ -45,6 +45,23 @@ pub struct Reika {
     pub socket_name: Option<OsString>,
     pub theme: Theme,
     pub backend: Backend,
+
+    // Settings.
+    pub settings: crate::config::Settings,
+    pub bindings: crate::config::Bindings,
+    /// The settings files, lowest layer first.
+    pub config_layers: reika_config::Layers,
+    /// The last error loading the settings, so it is logged once.
+    pub settings_error: Option<String>,
+    /// Command-line options; they override the settings.
+    pub options: Options,
+    /// Keys whose press went to a binding; their release is not forwarded either.
+    pub suppressed_keys: Vec<smithay::backend::input::Keycode>,
+    /// Meta is down with nothing else pressed since (a tap so far).
+    pub meta_tap: bool,
+    /// Modifiers of the binding that started the window switcher; it ends
+    /// when they are all released.
+    pub switch_mods: crate::config::Mods,
 
     // Window management.
     pub space: Space<ReikaWindow>,
@@ -96,9 +113,12 @@ pub struct Reika {
     pub screenshot: Option<std::path::PathBuf>,
 }
 
-/// Options that do not come from configuration yet.
+/// Command-line options and test settings. Values that are set override
+/// the settings files.
 #[derive(Debug, Clone, Default)]
 pub struct Options {
+    /// Settings files; `None` for the standard system and user files.
+    pub config: Option<reika_config::Layers>,
     /// Socket name; `None` picks the first free `wayland-N`. Tests pass `Some("")` for no socket.
     pub socket: Option<String>,
     pub theme: Option<String>,
@@ -142,20 +162,21 @@ impl Reika {
         let xdg_activation_state = smithay::wayland::xdg_activation::XdgActivationState::new::<Self>(&dh);
 
         let mut seat_state = SeatState::new();
-        let mut seat = seat_state.new_wl_seat(&dh, "seat0");
-        let xkb = XkbConfig {
-            layout: &options.xkb_layout,
-            model: &options.xkb_model,
-            ..Default::default()
-        };
-        seat.add_keyboard(xkb, 400, 30)
-            .expect("keyboard with the configured xkb layout");
-        seat.add_pointer();
-
-        let theme = Theme::load(
-            options.theme.as_deref().unwrap_or("night"),
-            options.theme_dir.as_deref(),
-        );
+        let seat = seat_state.new_wl_seat(&dh, "seat0");
+        let config_layers = options
+            .config
+            .clone()
+            .unwrap_or_else(|| reika_config::Layers::standard("comp", "config.toml"));
+        let settings = crate::config::Settings::load_logged(&config_layers).unwrap_or_else(|e| {
+            tracing::error!("settings: {e}; using the built-in defaults");
+            crate::config::Settings::builtin()
+        });
+        let bindings = crate::config::Bindings::parse(&settings.bindings);
+        let theme_id = options
+            .theme
+            .clone()
+            .unwrap_or_else(|| settings.appearance.theme.clone());
+        let theme = Theme::load(&theme_id, options.theme_dir.as_deref());
 
         let socket_name = match options.socket.as_deref() {
             Some("") => None,
@@ -187,7 +208,7 @@ impl Reika {
             )
             .expect("display source");
 
-        Reika {
+        let mut state = Reika {
             display_handle: dh,
             loop_handle,
             loop_signal,
@@ -195,6 +216,14 @@ impl Reika {
             socket_name,
             theme,
             backend: Backend::None,
+            settings,
+            bindings,
+            config_layers,
+            settings_error: None,
+            options: options.clone(),
+            suppressed_keys: Vec::new(),
+            meta_tap: false,
+            switch_mods: Default::default(),
             space: Space::default(),
             popups: PopupManager::default(),
             unmapped: Vec::new(),
@@ -207,11 +236,7 @@ impl Reika {
             seat,
             cursor_status: CursorImageStatus::default_named(),
             grab_cursor: None,
-            cursors: std::cell::RefCell::new(crate::cursor::Cursors::new(
-                options.cursor_theme.clone(),
-                options.cursor_size,
-                options.cursor_path.clone(),
-            )),
+            cursors: std::cell::RefCell::new(crate::cursor::Cursors::new(None, None, None)),
             dnd_icon: None,
             compositor_state,
             xdg_shell_state,
@@ -233,7 +258,25 @@ impl Reika {
             last_button_serial: None,
             needs_redraw: true,
             screenshot: None,
-        }
+        };
+
+        // Values from the settings, with command-line options over them.
+        let (theme, size) = state.cursor_setting();
+        *state.cursors.get_mut() = crate::cursor::Cursors::new(theme, size, options.cursor_path.clone());
+        let keyboard = state.keyboard_setting();
+        state
+            .seat
+            .add_keyboard(keyboard.xkb(), keyboard.repeat_delay, keyboard.repeat_rate)
+            .or_else(|e| {
+                tracing::error!(?keyboard, "settings: keyboard layout: {e:?}; using xkb's default");
+                state
+                    .seat
+                    .add_keyboard(Default::default(), keyboard.repeat_delay, keyboard.repeat_rate)
+            })
+            .expect("keyboard");
+        state.seat.add_pointer();
+        state.watch_settings();
+        state
     }
 
     fn listen(socket: ListeningSocketSource, loop_handle: &LoopHandle<'static, Reika>) -> OsString {

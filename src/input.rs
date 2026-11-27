@@ -9,7 +9,7 @@ use smithay::{
         KeyState, KeyboardKeyEvent, Keycode, PointerAxisEvent, PointerButtonEvent,
     },
     input::{
-        keyboard::{FilterResult, ModifiersState, keysyms},
+        keyboard::{FilterResult, Keysym},
         pointer::{AxisFrame, ButtonEvent, GrabStartData, MotionEvent},
     },
     reexports::wayland_server::protocol::wl_surface::WlSurface,
@@ -17,6 +17,7 @@ use smithay::{
 };
 
 use crate::{
+    config::{Action, Mods},
     shell::{FramePart, Hit, ReikaWindow},
     state::Reika,
 };
@@ -31,18 +32,6 @@ type PointerTarget = (
     Option<(WlSurface, Point<f64, Logical>)>,
     Option<(ReikaWindow, FramePart)>,
 );
-
-/// Compositor actions bound to keys.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Action {
-    /// Next window in most-recently-used order (Alt+Tab), or previous.
-    Switch {
-        backward: bool,
-    },
-    CloseWindow,
-    /// Development: quit the compositor (Ctrl+Alt+Backspace).
-    Quit,
-}
 
 impl Reika {
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
@@ -69,54 +58,115 @@ impl Reika {
     pub fn keyboard_key(&mut self, code: Keycode, state: KeyState, time: InputTime) {
         let serial = SERIAL_COUNTER.next_serial();
         let keyboard = self.seat.get_keyboard().expect("keyboard");
+        let mut held = Mods::default();
+        let mut end_switch = false;
+        let mut tap = false;
         let action = keyboard.input(self, code, state, serial, time, |data, modifiers, handle| {
-            let sym = handle.modified_sym().raw();
+            held = Mods::from(modifiers);
+            // Bindings match the key on a Latin layout without modifiers, so
+            // they keep working with other layouts and Shift is a modifier.
+            let sym = handle
+                .raw_latin_sym_or_raw_current_sym()
+                .unwrap_or_else(|| handle.modified_sym());
+            let is_meta = matches!(sym, Keysym::Super_L | Keysym::Super_R);
             if state == KeyState::Released {
-                // Releasing Alt ends a window switch.
-                if data.switcher.is_some() && !modifiers.alt {
+                let m = data.switch_mods;
+                if data.switcher.is_some()
+                    && !(m.ctrl && held.ctrl || m.alt && held.alt || m.meta && held.meta)
+                {
+                    end_switch = true;
+                }
+                if is_meta && std::mem::take(&mut data.meta_tap) {
+                    tap = true;
+                }
+                // The program never saw the press of a bound key.
+                if let Some(i) = data.suppressed_keys.iter().position(|k| *k == code) {
+                    data.suppressed_keys.swap_remove(i);
                     return FilterResult::Intercept(None);
                 }
                 return FilterResult::Forward;
             }
-            match binding(modifiers, sym) {
-                Some(action) => FilterResult::Intercept(Some(action)),
+            data.meta_tap = is_meta && !held.ctrl && !held.alt && !held.shift;
+            match data.bindings.get(held, sym) {
+                Some(action) => {
+                    data.suppressed_keys.push(code);
+                    FilterResult::Intercept(Some(action.clone()))
+                }
                 None => FilterResult::Forward,
             }
         });
-        match action {
-            Some(Some(action)) => self.run_action(action),
-            Some(None) => self.finish_switch(),
-            None => {}
+        if let Some(Some(action)) = action {
+            self.run_action(action, held);
+        }
+        if tap && let Some(action) = self.bindings.meta_tap.clone() {
+            self.run_action(action, Mods::default());
+        }
+        if end_switch {
+            self.finish_switch();
         }
     }
 
-    fn run_action(&mut self, action: Action) {
+    /// Runs a bound action; `held` are the modifiers held when it was pressed.
+    pub fn run_action(&mut self, action: Action, held: Mods) {
         tracing::debug!(?action, "binding");
         match action {
-            Action::Switch { backward } => self.switch_step(backward),
-            Action::CloseWindow => {
+            Action::Switch { backward, same_app } => {
+                if self.switcher.is_none() {
+                    self.switch_mods = held;
+                }
+                self.switch_step(backward, same_app);
+            }
+            Action::Close => {
                 if let Some(window) = self.focused_window() {
                     self.close(&window);
                 }
             }
+            Action::Maximize => {
+                if let Some(window) = self.focused_window() {
+                    self.toggle_maximize(&window);
+                }
+            }
+            Action::Minimize => {
+                if let Some(window) = self.focused_window() {
+                    self.minimize(&window);
+                }
+            }
+            Action::Fullscreen => {
+                if let Some(window) = self.focused_window() {
+                    if window.is_fullscreen() {
+                        self.unfullscreen(&window);
+                    } else {
+                        self.fullscreen(&window, None);
+                    }
+                }
+            }
+            Action::Spawn(command) => self.spawn(&command),
             Action::Quit => self.loop_signal.stop(),
         }
     }
 
-    /// Alt+Tab: steps through every window in most-recently-used order,
-    /// minimized ones included. Mapped windows are focused as the switcher
-    /// passes them; the order is committed when Alt is released, and a
-    /// minimized window is restored then.
-    fn switch_step(&mut self, backward: bool) {
-        let count = self.focus_order.len();
-        if count == 0 {
+    /// The window switcher: steps through every window in most-recently-used
+    /// order, minimized ones included, or only through the windows of the
+    /// app the switch started from. Mapped windows are focused as the
+    /// switcher passes them; the order is committed when the binding's
+    /// modifiers are released, and a minimized window is restored then.
+    fn switch_step(&mut self, backward: bool, same_app: bool) {
+        let app = same_app
+            .then(|| self.focus_order.first().map(|w| w.app_id()))
+            .flatten();
+        let candidates: Vec<usize> = (0..self.focus_order.len())
+            .filter(|&i| app.as_ref().is_none_or(|a| &self.focus_order[i].app_id() == a))
+            .collect();
+        if candidates.is_empty() {
             return;
         }
         let current = self.switcher.unwrap_or(0);
+        let pos = candidates.iter().position(|&i| i == current).unwrap_or(0);
+        let count = candidates.len();
         let next = if backward {
-            (current + count - 1) % count
+            candidates[(pos + count - 1) % count]
         } else {
-            (current + 1) % count
+            candidates[(pos + 1) % count]
         };
         self.switcher = Some(next);
         let window = self.focus_order[next].clone();
@@ -191,6 +241,7 @@ impl Reika {
         let pos = pointer.current_location();
 
         if state == ButtonState::Pressed {
+            self.meta_tap = false;
             self.last_button_serial = Some(serial);
             self.dismiss_popups_outside(pos);
         }
@@ -301,18 +352,5 @@ impl Reika {
         let pointer = self.seat.get_pointer().expect("pointer");
         pointer.axis(self, frame);
         pointer.frame(self);
-    }
-}
-
-fn binding(modifiers: &ModifiersState, sym: u32) -> Option<Action> {
-    let m = (modifiers.ctrl, modifiers.alt, modifiers.shift, modifiers.logo);
-    match (m, sym) {
-        ((false, true, false, false), keysyms::KEY_Tab) => Some(Action::Switch { backward: false }),
-        ((false, true, true, false), keysyms::KEY_ISO_Left_Tab | keysyms::KEY_Tab) => {
-            Some(Action::Switch { backward: true })
-        }
-        ((false, true, false, false), keysyms::KEY_F4) => Some(Action::CloseWindow),
-        ((true, true, false, false), keysyms::KEY_BackSpace) => Some(Action::Quit),
-        _ => None,
     }
 }
