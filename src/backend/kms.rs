@@ -123,15 +123,24 @@ pub struct KmsBackend {
     session: LibSeatSession,
 }
 
-impl Drop for KmsBackend {
-    fn drop(&mut self) {
-        let connectors: Vec<connector::Handle> = self
-            .device
-            .as_ref()
-            .map(|d| d.surfaces.values().map(|s| s.connector).collect())
-            .unwrap_or_default();
-        // Restores the state from before Reika (fork: changed properties only).
-        drop(self.device.take());
+impl KmsBackend {
+    /// Gives the display back: restores the state from before Reika (fork:
+    /// changed properties only), then sets SDR. The DRM device is only
+    /// dropped (and restored) once its vblank source is out of the event
+    /// loop, which shares it; without this the restore ran after everything
+    /// else, when the event loop went, and brought HDR back after the SDR
+    /// step had found nothing to do (second console run).
+    pub fn shutdown(&mut self, handle: &smithay::reexports::calloop::LoopHandle<'static, Reika>) {
+        let Some(device) = self.device.take() else { return };
+        let connectors: Vec<connector::Handle> = device.surfaces.values().map(|s| s.connector).collect();
+        for surface in device.surfaces.values() {
+            if let Some(timer) = surface.timer {
+                handle.remove(timer);
+            }
+        }
+        handle.remove(device.token);
+        drop(device);
+        tracing::info!("display state restored");
         if self.active
             && let Some(fd) = &self.drm_fd
         {
@@ -146,6 +155,12 @@ fn leave_in_sdr(fd: &DrmDeviceFd, connectors: &[connector::Handle]) {
     let mut req = AtomicModeReq::new();
     let mut any = false;
     for &conn in connectors {
+        tracing::info!(
+            ?conn,
+            colorspace = ?property(fd, conn, "Colorspace").map(|p| p.1),
+            hdr_metadata = ?property(fd, conn, "HDR_OUTPUT_METADATA").map(|p| p.1),
+            "signaling after the restore"
+        );
         if let Some(default) = enum_value(fd, conn, "Colorspace", "Default")
             && let Some((prop, current)) = property(fd, conn, "Colorspace")
             && current != default
@@ -161,6 +176,7 @@ fn leave_in_sdr(fd: &DrmDeviceFd, connectors: &[connector::Handle]) {
         }
     }
     if !any {
+        tracing::info!("monitors already in SDR");
         return;
     }
     match fd.atomic_commit(AtomicCommitFlags::ALLOW_MODESET, req) {

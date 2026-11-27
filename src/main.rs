@@ -169,5 +169,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     event_loop.run(Some(Duration::from_secs(1)), &mut state, Reika::after_round)?;
     tracing::info!("reika-comp exiting");
+    let handle = event_loop.handle();
+    state.backend.shutdown(&handle);
     Ok(())
 }

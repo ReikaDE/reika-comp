@@ -41,6 +41,13 @@ impl Backend {
         }
     }
 
+    /// Gives the hardware back before the compositor exits.
+    pub fn shutdown(&mut self, handle: &smithay::reexports::calloop::LoopHandle<'static, crate::Reika>) {
+        if let Backend::Kms(b) = self {
+            b.shutdown(handle);
+        }
+    }
+
     /// Ctrl+Alt+F*n*: only on the console.
     pub fn change_vt(&mut self, vt: i32) {
         if let Backend::Kms(b) = self {
