@@ -39,6 +39,7 @@ impl CompositorHandler for Reika {
 
     fn commit(&mut self, surface: &WlSurface) {
         on_commit_buffer_handler::<Self>(surface);
+        crate::wayland::tearing::commit(surface);
         self.needs_redraw = true;
 
         if !is_sync_subsurface(surface) {

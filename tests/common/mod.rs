@@ -43,6 +43,9 @@ use wayland_protocols::wp::cursor_shape::v1::client::{
 use wayland_protocols::wp::fractional_scale::v1::client::{
     wp_fractional_scale_manager_v1, wp_fractional_scale_v1,
 };
+use wayland_protocols::wp::tearing_control::v1::client::{
+    wp_tearing_control_manager_v1, wp_tearing_control_v1,
+};
 use wayland_protocols::xdg::activation::v1::client::{xdg_activation_token_v1, xdg_activation_v1};
 use wayland_protocols::xdg::{
     decoration::zv1::client::{zxdg_decoration_manager_v1, zxdg_toplevel_decoration_v1},
@@ -664,6 +667,22 @@ impl TestClient {
 }
 
 wayland_client::delegate_noop!(ClientState: ignore wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1);
+wayland_client::delegate_noop!(ClientState: ignore wp_tearing_control_manager_v1::WpTearingControlManagerV1);
+wayland_client::delegate_noop!(ClientState: ignore wp_tearing_control_v1::WpTearingControlV1);
+
+impl TestClient {
+    /// The tearing-control manager (`wp_tearing_control_manager_v1`).
+    pub fn tearing_manager(&mut self) -> wp_tearing_control_manager_v1::WpTearingControlManagerV1 {
+        let (name, _, _) = self
+            .state
+            .globals
+            .iter()
+            .find(|g| g.1 == "wp_tearing_control_manager_v1")
+            .cloned()
+            .expect("wp_tearing_control_manager_v1");
+        self.state.registry.as_ref().unwrap().bind(name, 1, &self.qh, ())
+    }
+}
 
 impl Dispatch<wp_fractional_scale_v1::WpFractionalScaleV1, usize> for ClientState {
     fn event(

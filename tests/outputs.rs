@@ -218,3 +218,86 @@ fn turning_an_output_off_and_on() {
     );
     assert_eq!(geometry(&f, "HEADLESS-2").map(|g| g.loc), Some((1920, 0).into()));
 }
+
+mod tearing {
+    use super::*;
+    use wayland_protocols::wp::tearing_control::v1::client::wp_tearing_control_v1::PresentationHint;
+
+    fn fullscreen_window(f: &mut Fixture, c: &mut TestClient) -> TestWindow {
+        let w = mapped(f, c);
+        let window = f.window(&w);
+        f.state.fullscreen(&window, None);
+        f.roundtrip(c);
+        c.ack_and_draw(&w, None, BLUE);
+        f.roundtrip(c);
+        w
+    }
+
+    fn tearing(f: &Fixture) -> bool {
+        let output = f.state.space.outputs().next().unwrap().clone();
+        f.state.tearing_on(&output)
+    }
+
+    /// `wp_tearing_control_v1`: a fullscreen window on top that asked for
+    /// `async` lets its output tear, from its next commit.
+    #[test]
+    fn a_fullscreen_game_asking_to_tear() {
+        let mut f = Fixture::new(&["1920x1080"]);
+        let mut c = f.client();
+        let w = fullscreen_window(&mut f, &mut c);
+        let manager = c.tearing_manager();
+        let control = manager.get_tearing_control(&w.surface, &c.qh, ());
+        control.set_presentation_hint(PresentationHint::Async);
+        f.roundtrip(&mut c);
+        assert!(!tearing(&f), "double-buffered: not before the commit");
+        w.surface.commit();
+        f.roundtrip(&mut c);
+        assert!(tearing(&f));
+
+        // Not fullscreen any more: no tearing.
+        let window = f.window(&w);
+        f.state.unfullscreen(&window);
+        f.roundtrip(&mut c);
+        c.ack_and_draw(&w, Some((400, 300)), BLUE);
+        f.roundtrip(&mut c);
+        assert!(!tearing(&f));
+        f.state.fullscreen(&window, None);
+        f.roundtrip(&mut c);
+        c.ack_and_draw(&w, None, BLUE);
+        f.roundtrip(&mut c);
+        assert!(tearing(&f));
+
+        // Destroying the control goes back to the vertical blank.
+        control.destroy();
+        w.surface.commit();
+        f.roundtrip(&mut c);
+        assert!(!tearing(&f));
+    }
+
+    #[test]
+    fn the_setting_turns_tearing_off() {
+        let (mut f, _dir, _path) = with_settings(&["1920x1080"], "[windows]\ntearing = false\n");
+        let mut c = f.client();
+        let w = fullscreen_window(&mut f, &mut c);
+        let control = c.tearing_manager().get_tearing_control(&w.surface, &c.qh, ());
+        control.set_presentation_hint(PresentationHint::Async);
+        w.surface.commit();
+        f.roundtrip(&mut c);
+        assert!(!tearing(&f));
+    }
+
+    #[test]
+    fn a_second_tearing_control_is_a_protocol_error() {
+        let mut f = Fixture::new(&["1920x1080"]);
+        let mut c = f.client();
+        let w = mapped(&mut f, &mut c);
+        let manager = c.tearing_manager();
+        let _first = manager.get_tearing_control(&w.surface, &c.qh, ());
+        let _second = manager.get_tearing_control(&w.surface, &c.qh, ());
+        c.conn.flush().unwrap();
+        f.dispatch();
+        let _ = c.queue.prepare_read().map(|g| g.read());
+        let error = c.conn.protocol_error().expect("protocol error");
+        assert_eq!(error.object_interface, "wp_tearing_control_manager_v1");
+    }
+}

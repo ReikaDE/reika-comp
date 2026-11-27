@@ -16,6 +16,8 @@ Phase 1, milestones 1 (nested window manager), 2 (clients), and 3
 - output settings (`[[outputs]]`): mode, scale, position, VRR policy, and
   turning monitors off, per monitor and per hardware setup, applied on save;
   clients are told their output's fractional scale
+- tearing control (`wp_tearing_control_v1`): a fullscreen program that asks
+  to tear (games; Vulkan's immediate mode) is shown with async page flips
 - `xdg-shell` toplevels and popups; placement, focus and activation,
   move, resize, maximize (also by double-clicking the title bar),
   minimize, fullscreen

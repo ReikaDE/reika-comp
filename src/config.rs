@@ -96,6 +96,7 @@ pub fn glob(pattern: &str, text: &str) -> bool {
 pub struct Windows {
     pub gaps: u32,
     pub animations: bool,
+    pub tearing: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -688,7 +689,7 @@ mod tests {
                 "variant"
             ]
         );
-        assert_eq!(sub("windows"), ["animations", "gaps"]);
+        assert_eq!(sub("windows"), ["animations", "gaps", "tearing"]);
     }
 
     #[test]

@@ -57,6 +57,23 @@ impl Reika {
             .is_some_and(|w| w.is_fullscreen())
     }
 
+    /// Whether the top window on an output is fullscreen and asks to tear.
+    pub fn tearing_on(&self, output: &Output) -> bool {
+        if !self.settings.windows.tearing {
+            return false;
+        }
+        let Some(geo) = self.space.output_geometry(output) else {
+            return false;
+        };
+        self.space
+            .elements()
+            .rev()
+            .find(|w| self.space.element_geometry(w).is_some_and(|g| g.overlaps(geo)))
+            .filter(|w| w.is_fullscreen())
+            .and_then(|w| w.wl_surface())
+            .is_some_and(|s| crate::wayland::tearing::wants_tearing(&s))
+    }
+
     /// The stacking order of an output, top first.
     pub fn stacking(&self, output: &Output) -> [Slot; 5] {
         use smithay::wayland::shell::wlr_layer::Layer as L;

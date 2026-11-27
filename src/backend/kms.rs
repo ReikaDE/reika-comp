@@ -96,6 +96,13 @@ struct Surface {
     dirty: bool,
     /// A render is already scheduled.
     timer: Option<RegistrationToken>,
+    /// The last frame was allowed to tear: the next renders as soon as
+    /// this one is shown, not 60 % into the refresh.
+    tearing: bool,
+    /// Frames shown since `counted_since`, logged every 5 s while tearing
+    /// (above the refresh rate means flips did not wait for the vertical blank).
+    frames: u32,
+    counted_since: std::time::Instant,
     /// VRR policy, whether VRR is on now, and whether the monitor can do it.
     vrr: Vrr,
     vrr_on: bool,
@@ -749,6 +756,9 @@ fn ensure_surface(
             pending: false,
             dirty: true,
             timer: None,
+            tearing: false,
+            frames: 0,
+            counted_since: std::time::Instant::now(),
             vrr: Vrr::Off,
             vrr_on: false,
             vrr_capable,
@@ -855,9 +865,15 @@ fn vblank(state: &mut Reika, crtc: crtc::Handle) {
     surface.pending = false;
     if surface.dirty && surface.timer.is_none() {
         // Render 60 % into the next refresh: clients draw in the first part.
+        // A tearing output renders at once: that is the point of tearing.
         let refresh = WlMode::from(surface.mode).refresh.max(1000);
         let frame = Duration::from_secs_f64(1000.0 / f64::from(refresh));
-        surface.timer = schedule(&handle, crtc, frame.mul_f64(0.6));
+        let delay = if surface.tearing {
+            Duration::ZERO
+        } else {
+            frame.mul_f64(0.6)
+        };
+        surface.timer = schedule(&handle, crtc, delay);
     }
 }
 
@@ -903,10 +919,21 @@ fn render_one(state: &mut Reika, b: &mut KmsBackend, crtc: crtc::Handle) {
             }
         }
     }
+    let tearing = state.tearing_on(&surface.output);
+    if tearing != surface.tearing {
+        tracing::info!(output = surface.output.name(), tearing, "tearing");
+        surface.tearing = tearing;
+        surface.frames = 0;
+        surface.counted_since = std::time::Instant::now();
+    }
+    let mut flags = b.frame_flags;
+    if tearing {
+        flags |= FrameFlags::ALLOW_TEARING;
+    }
     let elements = render::output_elements(state, &mut device.renderer, &surface.output);
     let result = surface
         .drm_output
-        .render_frame(&mut device.renderer, &elements, clear, b.frame_flags)
+        .render_frame(&mut device.renderer, &elements, clear, flags)
         .map_err(|e| format!("{e:?}"))
         .and_then(|frame| {
             if frame.is_empty {
@@ -918,7 +945,22 @@ fn render_one(state: &mut Reika, b: &mut KmsBackend, crtc: crtc::Handle) {
             })
         });
     match result {
-        Ok(queued) => surface.pending = queued,
+        Ok(queued) => {
+            surface.pending = queued;
+            if queued && surface.tearing {
+                surface.frames += 1;
+                let elapsed = surface.counted_since.elapsed();
+                if elapsed >= Duration::from_secs(5) {
+                    tracing::info!(
+                        output = surface.output.name(),
+                        fps = (f64::from(surface.frames) / elapsed.as_secs_f64()).round(),
+                        "tearing frame rate"
+                    );
+                    surface.frames = 0;
+                    surface.counted_since = std::time::Instant::now();
+                }
+            }
+        }
         Err(e) => {
             tracing::warn!(output = surface.output.name(), "rendering: {e}");
             // After a terminal switch another program may have left the

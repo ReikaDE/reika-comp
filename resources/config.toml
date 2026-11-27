@@ -88,6 +88,10 @@ repeat-rate = 25
 gaps = 8
 # Moves, snaps, and desktop switches animate (140 and 160 ms).
 animations = true
+# A fullscreen program that asks to tear (games, through
+# wp_tearing_control_v1) has its frames shown at once instead of at the
+# monitor's next refresh: lower latency, with visible tearing.
+tearing = true
 
 
 [desktops]
