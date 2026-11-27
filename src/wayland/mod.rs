@@ -6,6 +6,7 @@
 mod activation;
 mod compositor;
 mod decoration;
+mod input_method;
 mod layer;
 mod seat;
 pub mod tearing;

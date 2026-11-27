@@ -119,6 +119,11 @@ pub struct Reika {
     /// X display number once Xwayland is ready.
     pub xdisplay: Option<u32>,
     pub xdg_activation_state: smithay::wayland::xdg_activation::XdgActivationState,
+    /// The input method's candidate popup (drawn above every layer).
+    pub im_popup: Option<smithay::wayland::input_method::PopupSurface>,
+    /// A virtual keyboard's keymap is on the seat; the next physical key
+    /// restores the configured one.
+    pub virtual_keymap: bool,
     /// Serial of the latest pointer button press, for activation tokens.
     pub last_button_serial: Option<smithay::utils::Serial>,
 
@@ -181,6 +186,9 @@ impl Reika {
         let dh_for_xwayland = dh.clone();
         let xdg_activation_state = smithay::wayland::xdg_activation::XdgActivationState::new::<Self>(&dh);
         crate::wayland::tearing::init(&dh);
+        smithay::wayland::text_input::TextInputManagerState::new::<Self>(&dh);
+        smithay::wayland::input_method::InputMethodManagerState::new::<Self, _>(&dh, |_| true);
+        smithay::wayland::virtual_keyboard::VirtualKeyboardManagerState::new::<Self, _>(&dh, |_| true);
 
         let mut seat_state = SeatState::new();
         let seat = seat_state.new_wl_seat(&dh, "seat0");
@@ -285,6 +293,8 @@ impl Reika {
             xdisplay: None,
             xdg_activation_state,
             last_button_serial: None,
+            im_popup: None,
+            virtual_keymap: false,
             needs_redraw: true,
             screenshot: None,
         };
@@ -382,6 +392,13 @@ impl Reika {
             .env("XCURSOR_SIZE", cursors.size.to_string())
             .env_remove("WAYLAND_SOCKET")
             .env("XDG_SESSION_TYPE", "wayland")
+            // X11 programs reach the input method through XIM (fcitx5's
+            // server); Wayland ones use text-input-v3, so GTK_IM_MODULE and
+            // QT_IM_MODULE are left alone.
+            .env(
+                "XMODIFIERS",
+                std::env::var("XMODIFIERS").unwrap_or_else(|_| "@im=fcitx".into()),
+            )
             .spawn();
         match child {
             Ok(mut child) => {

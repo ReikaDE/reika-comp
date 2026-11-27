@@ -102,6 +102,26 @@ pub fn output_elements(
         }
     }
 
+    // The input method's candidates, above every layer (spike S1b).
+    if let Some(popup) = state.im_popup.as_ref().filter(|p| p.alive())
+        && let Some(loc) = state.im_popup_location()
+        && output_geo.contains(loc)
+    {
+        let at = (loc - output_geo.loc).to_physical_precise_round(scale);
+        elements.extend(
+            render_elements_from_surface_tree(
+                renderer,
+                popup.wl_surface(),
+                at,
+                scale,
+                1.0,
+                Kind::Unspecified,
+            )
+            .into_iter()
+            .map(OutputRenderElement::Surface),
+        );
+    }
+
     // Layers and windows in the stacking order (`shell::stack`).
     for slot in state.stacking(output) {
         match slot {
@@ -256,6 +276,14 @@ pub fn send_frames(state: &Reika, output: &Output) {
     // draws once and stops).
     for layer in layer_map_for_output(output).layers() {
         layer.send_frame(output, time, throttle, |_, _| Some(output.clone()));
+    }
+    if let Some(popup) = state.im_popup.as_ref().filter(|p| p.alive())
+        && let (Some(loc), Some(geo)) = (state.im_popup_location(), state.space.output_geometry(output))
+        && geo.contains(loc)
+    {
+        send_frames_surface_tree(popup.wl_surface(), output, time, throttle, |_, _| {
+            Some(output.clone())
+        });
     }
     let on_output = state.space.output_geometry(output).is_some_and(|g| {
         g.to_f64()

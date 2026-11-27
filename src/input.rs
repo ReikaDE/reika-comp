@@ -66,8 +66,15 @@ impl Reika {
     }
 
     pub fn keyboard_key(&mut self, code: Keycode, state: KeyState, time: InputTime) {
-        let serial = SERIAL_COUNTER.next_serial();
         let keyboard = self.seat.get_keyboard().expect("keyboard");
+        if std::mem::take(&mut self.virtual_keymap) {
+            // A virtual keyboard typed with its own keymap: back to the configured one.
+            let settings = self.keyboard_setting();
+            if let Err(e) = keyboard.set_xkb_config(self, settings.xkb()) {
+                tracing::warn!("restoring the keymap: {e:?}");
+            }
+        }
+        let serial = SERIAL_COUNTER.next_serial();
         let mut held = Mods::default();
         let mut end_switch = false;
         let mut tap = false;

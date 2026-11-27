@@ -46,10 +46,18 @@ use wayland_protocols::wp::fractional_scale::v1::client::{
 use wayland_protocols::wp::tearing_control::v1::client::{
     wp_tearing_control_manager_v1, wp_tearing_control_v1,
 };
+use wayland_protocols::wp::text_input::zv3::client::{zwp_text_input_manager_v3, zwp_text_input_v3};
 use wayland_protocols::xdg::activation::v1::client::{xdg_activation_token_v1, xdg_activation_v1};
 use wayland_protocols::xdg::{
     decoration::zv1::client::{zxdg_decoration_manager_v1, zxdg_toplevel_decoration_v1},
     shell::client::{xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base},
+};
+use wayland_protocols_misc::zwp_input_method_v2::client::{
+    zwp_input_method_keyboard_grab_v2, zwp_input_method_manager_v2, zwp_input_method_v2,
+    zwp_input_popup_surface_v2,
+};
+use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{
+    zwp_virtual_keyboard_manager_v1, zwp_virtual_keyboard_v1,
 };
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
 
@@ -383,6 +391,15 @@ pub struct ClientState {
     pub workspace_group: Option<ext_workspace_group_handle_v1::ExtWorkspaceGroupHandleV1>,
     /// `wp_fractional_scale_v1.preferred_scale` per window index, latest last.
     pub fractional: Vec<(usize, u32)>,
+    /// What a text-input client heard (`zwp_text_input_v3`).
+    pub text: Vec<TextEvent>,
+    /// What an input-method client heard (`zwp_input_method_v2`), and its `done` count.
+    pub im: Vec<ImEvent>,
+    pub im_done: u32,
+    /// Keys through an input method's keyboard grab: (evdev code, pressed).
+    pub grab_keys: Vec<(u32, bool)>,
+    /// The grab's keymap, for a virtual keyboard to pass on.
+    pub grab_keymap: Option<(std::os::fd::OwnedFd, u32)>,
 }
 
 // Option-wrapped globals keep `Default`; these accessors unwrap them.
@@ -669,6 +686,140 @@ impl TestClient {
 wayland_client::delegate_noop!(ClientState: ignore wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1);
 wayland_client::delegate_noop!(ClientState: ignore wp_tearing_control_manager_v1::WpTearingControlManagerV1);
 wayland_client::delegate_noop!(ClientState: ignore wp_tearing_control_v1::WpTearingControlV1);
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum TextEvent {
+    Enter,
+    Leave,
+    Preedit(String),
+    Commit(String),
+    Done,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ImEvent {
+    Activate,
+    Deactivate,
+    Unavailable,
+}
+
+impl TestClient {
+    fn bind_global<I, U>(&mut self, interface: &str, version: u32, data: U) -> I
+    where
+        I: wayland_client::Proxy + 'static,
+        U: Send + Sync + 'static,
+        ClientState: Dispatch<I, U>,
+    {
+        let (name, _, _) = self
+            .state
+            .globals
+            .iter()
+            .find(|g| g.1 == interface)
+            .cloned()
+            .unwrap_or_else(|| panic!("no {interface}"));
+        self.state
+            .registry
+            .as_ref()
+            .unwrap()
+            .bind(name, version, &self.qh, data)
+    }
+
+    /// A text input on the seat (`zwp_text_input_v3`), as an application has.
+    pub fn text_input(&mut self) -> zwp_text_input_v3::ZwpTextInputV3 {
+        let manager: zwp_text_input_manager_v3::ZwpTextInputManagerV3 =
+            self.bind_global("zwp_text_input_manager_v3", 1, ());
+        let seat = self.state.seat.clone().unwrap();
+        manager.get_text_input(&seat, &self.qh, ())
+    }
+
+    /// The input method on the seat (`zwp_input_method_v2`), as fcitx5 has.
+    pub fn input_method(&mut self) -> zwp_input_method_v2::ZwpInputMethodV2 {
+        let manager: zwp_input_method_manager_v2::ZwpInputMethodManagerV2 =
+            self.bind_global("zwp_input_method_manager_v2", 1, ());
+        let seat = self.state.seat.clone().unwrap();
+        manager.get_input_method(&seat, &self.qh, ())
+    }
+
+    /// A virtual keyboard with the keymap the grab sent (as fcitx5 makes one).
+    pub fn virtual_keyboard(&mut self) -> zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1 {
+        let manager: zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1 =
+            self.bind_global("zwp_virtual_keyboard_manager_v1", 1, ());
+        let seat = self.state.seat.clone().unwrap();
+        let keyboard = manager.create_virtual_keyboard(&seat, &self.qh, ());
+        let (fd, size) = self.state.grab_keymap.take().expect("the grab's keymap");
+        use std::os::fd::AsFd;
+        keyboard.keymap(1, fd.as_fd(), size);
+        self.state.grab_keymap = Some((fd, size));
+        keyboard
+    }
+}
+
+wayland_client::delegate_noop!(ClientState: ignore zwp_text_input_manager_v3::ZwpTextInputManagerV3);
+wayland_client::delegate_noop!(ClientState: ignore zwp_input_method_manager_v2::ZwpInputMethodManagerV2);
+wayland_client::delegate_noop!(ClientState: ignore zwp_input_popup_surface_v2::ZwpInputPopupSurfaceV2);
+wayland_client::delegate_noop!(ClientState: ignore zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1);
+wayland_client::delegate_noop!(ClientState: ignore zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1);
+
+impl Dispatch<zwp_text_input_v3::ZwpTextInputV3, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &zwp_text_input_v3::ZwpTextInputV3,
+        event: zwp_text_input_v3::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use zwp_text_input_v3::Event as E;
+        state.text.push(match event {
+            E::Enter { .. } => TextEvent::Enter,
+            E::Leave { .. } => TextEvent::Leave,
+            E::PreeditString { text, .. } => TextEvent::Preedit(text.unwrap_or_default()),
+            E::CommitString { text } => TextEvent::Commit(text.unwrap_or_default()),
+            E::Done { .. } => TextEvent::Done,
+            _ => return,
+        });
+    }
+}
+
+impl Dispatch<zwp_input_method_v2::ZwpInputMethodV2, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &zwp_input_method_v2::ZwpInputMethodV2,
+        event: zwp_input_method_v2::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use zwp_input_method_v2::Event as E;
+        match event {
+            E::Activate => state.im.push(ImEvent::Activate),
+            E::Deactivate => state.im.push(ImEvent::Deactivate),
+            E::Unavailable => state.im.push(ImEvent::Unavailable),
+            E::Done => state.im_done += 1,
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<zwp_input_method_keyboard_grab_v2::ZwpInputMethodKeyboardGrabV2, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &zwp_input_method_keyboard_grab_v2::ZwpInputMethodKeyboardGrabV2,
+        event: zwp_input_method_keyboard_grab_v2::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use zwp_input_method_keyboard_grab_v2::Event as E;
+        match event {
+            E::Keymap { fd, size, .. } => state.grab_keymap = Some((fd, size)),
+            E::Key { key, state: s, .. } => state
+                .grab_keys
+                .push((key, s == WEnum::Value(wl_keyboard::KeyState::Pressed))),
+            _ => {}
+        }
+    }
+}
 
 impl TestClient {
     /// The tearing-control manager (`wp_tearing_control_manager_v1`).
