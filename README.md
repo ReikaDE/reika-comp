@@ -13,6 +13,9 @@ Phase 1, milestones 1 (nested window manager), 2 (clients), and 3
   (libseat, udev, libinput), drives the primary GPU's monitors at their
   preferred resolution and highest refresh rate, follows hot-plugging, and
   switches terminals with Ctrl+Alt+F1 to F12
+- output settings (`[[outputs]]`): mode, scale, position, VRR policy, and
+  turning monitors off, per monitor and per hardware setup, applied on save;
+  clients are told their output's fractional scale
 - `xdg-shell` toplevels and popups; placement, focus and activation,
   move, resize, maximize (also by double-clicking the title bar),
   minimize, fullscreen
@@ -136,6 +139,14 @@ names = ["Ops", "Net", "Media"]
 
 [windows]
 gaps = 0
+
+[[outputs]]
+match = "eDP-1"
+scale = 1.5
+
+[[outputs]]
+match = "Microstep MPG271QX OLED"
+vrr = "fullscreen"
 
 [[rules]]
 app-id = "org.kde.kcalc"

@@ -92,3 +92,129 @@ fn terminal_switch_keys_are_never_bindings_or_input() {
         c.state.keys
     );
 }
+
+/// Found in M4: clients were never told their fractional scale, so they drew
+/// at the integer scale above and were scaled down (M1: Avalonia at 2 on a
+/// 150 % output).
+#[test]
+fn clients_learn_the_scale_of_their_output() {
+    let mut f = Fixture::new(&["1920x1080", "2880x1620*1.5"]);
+    let mut c = f.client();
+    f.move_pointer(500.0, 500.0);
+    let w = c.toplevel(true);
+    c.fractional_scale(&w);
+    f.roundtrip(&mut c);
+    assert_eq!(
+        c.preferred_scale(&w),
+        Some(120),
+        "before mapping: where it will map"
+    );
+    c.ack_and_draw(&w, Some((400, 300)), BLUE);
+    f.roundtrip(&mut c);
+
+    // Moved onto the 150 % output.
+    let window = f.window(&w);
+    f.state.place(&window, (1920 + 100, 100).into());
+    f.state.after_round();
+    f.roundtrip(&mut c);
+    assert_eq!(c.preferred_scale(&w), Some(180));
+}
+
+fn with_settings(outputs: &[&str], text: &str) -> (Fixture, tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("comp/config.toml");
+    reika_comp::reika_config::write_atomic(&path, text).unwrap();
+    let f = Fixture::with_options(
+        outputs,
+        reika_comp::Options {
+            config: Some(reika_comp::reika_config::Layers {
+                paths: vec![path.clone()],
+            }),
+            ..Default::default()
+        },
+    );
+    (f, dir, path)
+}
+
+fn geometry(f: &Fixture, name: &str) -> Option<smithay::utils::Rectangle<i32, smithay::utils::Logical>> {
+    let output = f.state.space.outputs().find(|o| o.name() == name)?.clone();
+    f.state.space.output_geometry(&output)
+}
+
+#[test]
+fn output_settings_place_and_scale_outputs() {
+    let (f, _dir, _path) = with_settings(
+        &["1920x1080", "2560x1440"],
+        "[[outputs]]\nmatch = \"HEADLESS-2\"\nposition = [0, 0]\nscale = 1.25\n",
+    );
+    assert_eq!(
+        geometry(&f, "HEADLESS-2"),
+        Some(smithay::utils::Rectangle::new((0, 0).into(), (2048, 1152).into()))
+    );
+    assert_eq!(
+        geometry(&f, "HEADLESS-1").map(|g| g.loc),
+        Some((2048, 0).into()),
+        "the other to its right"
+    );
+}
+
+#[test]
+fn saving_a_scale_reaches_clients_and_refits_windows() {
+    let (mut f, _dir, path) = with_settings(&["1920x1080"], "");
+    let mut c = f.client();
+    let w = c.toplevel(true);
+    c.fractional_scale(&w);
+    f.roundtrip(&mut c);
+    c.ack_and_draw(&w, Some((400, 300)), BLUE);
+    f.roundtrip(&mut c);
+    c.ack_and_draw(&w, Some((400, 300)), BLUE);
+    f.roundtrip(&mut c);
+    keys(&mut f, &[KEY_LEFTMETA, 103 + 8]); // Meta+Up: maximized
+    f.roundtrip(&mut c);
+    assert_eq!(c.last_configure(&w).size, (1918, 1048));
+    c.ack_and_draw(&w, None, BLUE);
+    f.roundtrip(&mut c);
+
+    reika_comp::reika_config::write_atomic(&path, "[[outputs]]\nmatch = \"*\"\nscale = 1.5\n").unwrap();
+    assert!(f.pump_until(std::time::Duration::from_secs(5), |s| {
+        s.space
+            .outputs()
+            .next()
+            .unwrap()
+            .current_scale()
+            .fractional_scale()
+            == 1.5
+    }));
+    f.roundtrip(&mut c);
+    assert_eq!(geometry(&f, "HEADLESS-1").unwrap().size, (1280, 720).into());
+    assert_eq!(c.preferred_scale(&w), Some(180));
+    assert_eq!(
+        c.last_configure(&w).size,
+        (1278, 688),
+        "maximized to the new logical size"
+    );
+}
+
+#[test]
+fn turning_an_output_off_and_on() {
+    let (mut f, _dir, path) = with_settings(&["1920x1080", "1280x720"], "");
+    let mut c = f.client();
+    f.move_pointer(1920.0 + 600.0, 300.0);
+    let w = mapped(&mut f, &mut c);
+    assert!(f.frame_location(&w).unwrap().x >= 1920);
+
+    reika_comp::reika_config::write_atomic(&path, "[[outputs]]\nmatch = \"HEADLESS-2\"\nenabled = false\n")
+        .unwrap();
+    assert!(
+        f.pump_until(std::time::Duration::from_secs(5), |s| s.space.outputs().count()
+            == 1)
+    );
+    assert!(f.frame_location(&w).unwrap().x < 1920, "its window came over");
+
+    reika_comp::reika_config::write_atomic(&path, "").unwrap();
+    assert!(
+        f.pump_until(std::time::Duration::from_secs(5), |s| s.space.outputs().count()
+            == 2)
+    );
+    assert_eq!(geometry(&f, "HEADLESS-2").map(|g| g.loc), Some((1920, 0).into()));
+}

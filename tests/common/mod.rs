@@ -40,6 +40,9 @@ use wayland_protocols::ext::workspace::v1::client::{
 use wayland_protocols::wp::cursor_shape::v1::client::{
     wp_cursor_shape_device_v1, wp_cursor_shape_manager_v1,
 };
+use wayland_protocols::wp::fractional_scale::v1::client::{
+    wp_fractional_scale_manager_v1, wp_fractional_scale_v1,
+};
 use wayland_protocols::xdg::activation::v1::client::{xdg_activation_token_v1, xdg_activation_v1};
 use wayland_protocols::xdg::{
     decoration::zv1::client::{zxdg_decoration_manager_v1, zxdg_toplevel_decoration_v1},
@@ -375,6 +378,8 @@ pub struct ClientState {
     pub workspace_outputs: Vec<u32>,
     pub workspace_done: u32,
     pub workspace_group: Option<ext_workspace_group_handle_v1::ExtWorkspaceGroupHandleV1>,
+    /// `wp_fractional_scale_v1.preferred_scale` per window index, latest last.
+    pub fractional: Vec<(usize, u32)>,
 }
 
 // Option-wrapped globals keep `Default`; these accessors unwrap them.
@@ -629,6 +634,49 @@ impl TestClient {
             .cloned()
             .expect("wl_output");
         self.state.registry.as_ref().unwrap().bind(name, 4, &self.qh, ())
+    }
+}
+
+impl TestClient {
+    /// Asks for the window's fractional scale (`wp_fractional_scale_v1`).
+    pub fn fractional_scale(&mut self, w: &TestWindow) -> wp_fractional_scale_v1::WpFractionalScaleV1 {
+        let (name, _, _) = self
+            .state
+            .globals
+            .iter()
+            .find(|g| g.1 == "wp_fractional_scale_manager_v1")
+            .cloned()
+            .expect("wp_fractional_scale_manager_v1");
+        let manager: wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1 =
+            self.state.registry.as_ref().unwrap().bind(name, 1, &self.qh, ());
+        manager.get_fractional_scale(&w.surface, &self.qh, w.index)
+    }
+
+    /// The latest preferred scale for a window, in 120ths.
+    pub fn preferred_scale(&self, w: &TestWindow) -> Option<u32> {
+        self.state
+            .fractional
+            .iter()
+            .rev()
+            .find(|(i, _)| *i == w.index)
+            .map(|(_, s)| *s)
+    }
+}
+
+wayland_client::delegate_noop!(ClientState: ignore wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1);
+
+impl Dispatch<wp_fractional_scale_v1::WpFractionalScaleV1, usize> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &wp_fractional_scale_v1::WpFractionalScaleV1,
+        event: wp_fractional_scale_v1::Event,
+        index: &usize,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
+            state.fractional.push((*index, scale));
+        }
     }
 }
 

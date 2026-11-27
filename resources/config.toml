@@ -32,6 +32,33 @@ version = 1
 #                          # snap = "left" (as for the snap action)
 rules = []
 
+# Monitors: settings per monitor, matched by connector name ("DP-1"), by
+# "make model", or by "make model serial", as the log's `output` lines name
+# them (patterns with * and ?). When several entries match, later ones win
+# key by key. Without an entry, a monitor gets its preferred resolution at
+# its highest refresh rate and a scale from its pixel density, placed left
+# to right in connector order. For example:
+#
+# [[outputs]]
+# match = "eDP-1"
+# scale = 1.5              # 0.25 to 4
+#
+# [[outputs]]
+# match = "Microstep MPG271QX OLED"
+# mode = "2560x1440@360"   # or "2560x1440" for its highest refresh rate
+# vrr = "fullscreen"       # "off" (default), "on", or "fullscreen": only
+#                          # while a fullscreen window is on top (games)
+#
+# [[outputs]]
+# match = "DP-1"
+# position = [0, 0]        # logical pixels; the others go to the right
+#
+# [[outputs]]
+# match = "eDP-1"
+# setup = ["eDP-1", "DP-*"] # only while exactly these are connected
+# enabled = false          # the laptop panel off at the desk
+outputs = []
+
 [appearance]
 # Theme ID from reika-theme: "night" (dark) or "smog" (light).
 theme = "night"

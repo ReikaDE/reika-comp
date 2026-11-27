@@ -94,6 +94,7 @@ impl std::str::FromStr for OutputSpec {
 
 struct HeadlessOutput {
     output: Output,
+    spec: OutputSpec,
     damage_tracker: OutputDamageTracker,
     target: GlesTexture,
     size: (i32, i32),
@@ -203,9 +204,10 @@ pub fn init(state: &mut Reika, specs: &[OutputSpec]) -> Result<(), Box<dyn std::
         next_x = next_x.max(position.x + logical_width);
         let target: GlesTexture =
             renderer.create_buffer(Fourcc::Abgr8888, (spec.width, spec.height).into())?;
-        let damage_tracker =
-            OutputDamageTracker::new((spec.width, spec.height), spec.scale, Transform::Normal);
+        // Follows the output's scale when the settings change it.
+        let damage_tracker = OutputDamageTracker::from_output(&output);
         outputs.push(HeadlessOutput {
+            spec: spec.clone(),
             output,
             damage_tracker,
             target,
@@ -214,7 +216,71 @@ pub fn init(state: &mut Reika, specs: &[OutputSpec]) -> Result<(), Box<dyn std::
         });
     }
     state.backend = Backend::Headless(Box::new(HeadlessBackend { renderer, outputs }));
+    if !state.settings.outputs.is_empty() {
+        reconfigure(state);
+    }
     Ok(())
+}
+
+/// The output settings for virtual outputs: whether each is used, its
+/// scale, and its position (`[[outputs]]` matching `HEADLESS-n`). Without a
+/// scale or position there, the output keeps its spec's. Modes stay.
+pub fn reconfigure(state: &mut Reika) {
+    use crate::outputs::{Monitor, layout, resolve};
+    let Backend::Headless(b) = &state.backend else {
+        return;
+    };
+    let monitors: Vec<Monitor> = b
+        .outputs
+        .iter()
+        .map(|o| Monitor {
+            connector: o.output.name(),
+            make: "Reika".into(),
+            model: "Headless".into(),
+            serial: String::new(),
+            modes: vec![crate::backend::modes::ModeInfo {
+                width: o.spec.width as u16,
+                height: o.spec.height as u16,
+                refresh: o.spec.refresh_hz as u32 * 1000,
+                preferred: true,
+            }],
+            width_mm: 0,
+            internal: false,
+        })
+        .collect();
+    let specs: Vec<OutputSpec> = b.outputs.iter().map(|o| o.spec.clone()).collect();
+    let outputs: Vec<Output> = b.outputs.iter().map(|o| o.output.clone()).collect();
+    let mut resolved = resolve(&monitors, &state.settings.outputs);
+    let explicit = |i: usize| {
+        state
+            .settings
+            .outputs
+            .iter()
+            .filter(|r| r.scale.is_some() && crate::config::glob(&r.matches, &monitors[i].connector))
+            .count()
+            > 0
+    };
+    for (i, r) in resolved.iter_mut().enumerate() {
+        if !explicit(i) {
+            r.scale = specs[i].scale;
+        }
+        if r.position.is_none() {
+            r.position = specs[i].position;
+        }
+    }
+    let positions = layout(&monitors, &resolved);
+    let mut placed = Vec::new();
+    for (i, output) in outputs.iter().enumerate() {
+        match positions[i] {
+            Some(position) => placed.push((output.clone(), resolved[i].scale, position)),
+            None => {
+                // Turned off: as if unplugged, but kept for turning on again.
+                output.leave_all();
+                state.space.unmap_output(output);
+            }
+        }
+    }
+    state.place_outputs(&placed);
 }
 
 /// Takes an output away, as unplugging a monitor does (tests).

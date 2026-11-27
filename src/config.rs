@@ -33,6 +33,7 @@ pub struct Settings {
     pub desktops: Desktops,
     pub windows: Windows,
     pub rules: Vec<Rule>,
+    pub outputs: Vec<crate::outputs::OutputRule>,
     pub bindings: BTreeMap<String, String>,
 }
 
@@ -432,6 +433,9 @@ impl Reika {
                 self.refit(&window);
             }
         }
+        if old.outputs != new.outputs {
+            self.reconfigure_outputs();
+        }
         if old.desktops != new.desktops {
             self.set_desktops(new.desktops.count, &new.desktops.names);
         }
@@ -663,6 +667,7 @@ mod tests {
                 "cursor",
                 "desktops",
                 "keyboard",
+                "outputs",
                 "rules",
                 "version",
                 "windows"

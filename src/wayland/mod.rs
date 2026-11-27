@@ -26,7 +26,23 @@ use crate::state::Reika;
 
 impl OutputHandler for Reika {}
 
-impl FractionalScaleHandler for Reika {}
+impl FractionalScaleHandler for Reika {
+    /// A surface asks for its scale before it has a place: the output it
+    /// will map on (under the pointer), so its first buffer is already right.
+    fn new_fractional_scale(
+        &mut self,
+        surface: smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+    ) {
+        if let Some(output) = self.active_output() {
+            let scale = output.current_scale();
+            smithay::wayland::compositor::with_states(&surface, |states| {
+                smithay::wayland::fractional_scale::with_fractional_scale(states, |fs| {
+                    fs.set_preferred_scale(scale.fractional_scale())
+                });
+            });
+        }
+    }
+}
 
 impl smithay::wayland::pointer_constraints::PointerConstraintsHandler for Reika {}
 

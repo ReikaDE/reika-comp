@@ -51,7 +51,7 @@ use smithay::{
         session::{Event as SessionEvent, Session, libseat::LibSeatSession},
         udev::{UdevBackend, UdevEvent, all_gpus, primary_gpu},
     },
-    output::{Mode as WlMode, Output, PhysicalProperties, Scale},
+    output::{Mode as WlMode, Output, PhysicalProperties},
     reexports::{
         calloop::{
             EventLoop, RegistrationToken,
@@ -70,11 +70,9 @@ use smithay_drm_extras::{
     drm_scanner::{DrmScanEvent, DrmScanner},
 };
 
-use super::{
-    Backend,
-    modes::{ModeInfo, choose_mode, default_scale},
-};
+use super::{Backend, modes::ModeInfo};
 use crate::{
+    outputs::{Monitor, Vrr, layout, resolve},
     render::{self, OutputRenderElement},
     state::Reika,
 };
@@ -98,6 +96,10 @@ struct Surface {
     dirty: bool,
     /// A render is already scheduled.
     timer: Option<RegistrationToken>,
+    /// VRR policy, whether VRR is on now, and whether the monitor can do it.
+    vrr: Vrr,
+    vrr_on: bool,
+    vrr_capable: bool,
 }
 
 struct Device {
@@ -467,54 +469,34 @@ fn device_changed(state: &mut Reika, node: DrmNode) {
     let Some(device) = b.device.as_mut().filter(|d| d.node == node) else {
         return;
     };
-    let events = match device.scanner.scan_connectors(device.manager.device()) {
-        Ok(result) => result.into_iter().collect::<Vec<_>>(),
+    match device.scanner.scan_connectors(device.manager.device()) {
+        Ok(result) => {
+            for event in result {
+                match event {
+                    DrmScanEvent::Connected { connector, crtc } => {
+                        tracing::info!(
+                            connector = connector_name(&connector),
+                            crtc = crtc.is_some(),
+                            "connected"
+                        )
+                    }
+                    DrmScanEvent::Disconnected { connector, .. } => {
+                        tracing::info!(connector = connector_name(&connector), "disconnected")
+                    }
+                    DrmScanEvent::Changed { connector, .. } => {
+                        tracing::info!(connector = connector_name(&connector), "changed")
+                    }
+                }
+            }
+        }
         Err(e) => {
             tracing::warn!("scanning connectors: {e}");
             return;
         }
-    };
-    for event in events {
-        match event {
-            DrmScanEvent::Connected {
-                connector,
-                crtc: Some(crtc),
-            } => connector_connected(state, connector, crtc),
-            DrmScanEvent::Disconnected {
-                connector,
-                crtc: Some(crtc),
-            } => connector_disconnected(state, &connector, crtc),
-            DrmScanEvent::Changed {
-                connector,
-                crtc: Some(crtc),
-            } => connector_changed(state, &connector, crtc),
-            DrmScanEvent::Connected {
-                connector,
-                crtc: None,
-            } => {
-                tracing::warn!(
-                    connector = connector_name(&connector),
-                    "no CRTC left for this output"
-                );
-            }
-            _ => {}
-        }
     }
-    // Every change checks connected outputs again: the kernel may list the
-    // preferred mode only after it reported the connection (previous attempt).
-    let connected: Vec<(connector::Info, crtc::Handle)> = kms(state)
-        .and_then(|b| b.device.as_ref())
-        .map(|d| {
-            d.scanner
-                .crtcs()
-                .map(|(info, crtc)| (info.clone(), crtc))
-                .collect()
-        })
-        .unwrap_or_default();
-    for (connector, crtc) in connected {
-        connector_changed(state, &connector, crtc);
-    }
-    state.outputs_changed();
+    // Every change checks every connected output again: the kernel may list
+    // the preferred mode only after it reported the connection (previous attempt).
+    reconfigure(state);
 }
 
 fn device_removed(state: &mut Reika, node: DrmNode) {
@@ -522,20 +504,20 @@ fn device_removed(state: &mut Reika, node: DrmNode) {
     if b.device.as_ref().is_none_or(|d| d.node != node) {
         return;
     }
-    let crtcs: Vec<(connector::Info, crtc::Handle)> = b
+    let crtcs: Vec<crtc::Handle> = b
         .device
         .as_ref()
-        .map(|d| d.scanner.crtcs().map(|(i, c)| (i.clone(), c)).collect())
+        .map(|d| d.surfaces.keys().copied().collect())
         .unwrap_or_default();
-    for (connector, crtc) in crtcs {
-        connector_disconnected(state, &connector, crtc);
+    for crtc in crtcs {
+        remove_surface(state, crtc);
     }
     let handle = state.loop_handle.clone();
     if let Some(device) = kms(state).and_then(|b| b.device.take()) {
         handle.remove(device.token);
     }
     tracing::warn!(%node, "the primary GPU went away");
-    state.outputs_changed();
+    state.place_outputs(&[]);
 }
 
 fn connector_name(connector: &connector::Info) -> String {
@@ -551,87 +533,170 @@ fn mode_infos(connector: &connector::Info) -> Vec<ModeInfo> {
             ModeInfo {
                 width,
                 height,
-                refresh: m.vrefresh() * 1000,
+                refresh: WlMode::from(*m).refresh.max(0) as u32,
                 preferred: m.mode_type().contains(ModeTypeFlags::PREFERRED),
             }
         })
         .collect()
 }
 
-/// The mode for a connector, refined by the exact refresh rate (vrefresh is
-/// whole hertz; 359.98 and 360.00 Hz can both exist).
-fn best_mode(connector: &connector::Info) -> Option<smithay::reexports::drm::control::Mode> {
-    let index = choose_mode(&mode_infos(connector))?;
-    let chosen = connector.modes()[index];
-    connector
-        .modes()
-        .iter()
-        .filter(|m| m.size() == chosen.size() && m.vrefresh() == chosen.vrefresh())
-        .max_by_key(|m| WlMode::from(**m).refresh)
-        .copied()
+/// A connected monitor as the output settings see it.
+fn monitor_of(drm: &impl smithay::reexports::drm::control::Device, connector: &connector::Info) -> Monitor {
+    let info = display_info::for_connector(drm, connector.handle());
+    let text = |v: Option<String>| v.unwrap_or_else(|| "Unknown".into());
+    Monitor {
+        connector: connector_name(connector),
+        make: text(info.as_ref().and_then(|i| i.make())),
+        model: text(info.as_ref().and_then(|i| i.model())),
+        serial: info.as_ref().and_then(|i| i.serial()).unwrap_or_default(),
+        modes: mode_infos(connector),
+        width_mm: connector.size().map_or(0, |s| s.0),
+        internal: matches!(
+            connector.interface(),
+            connector::Interface::EmbeddedDisplayPort
+                | connector::Interface::LVDS
+                | connector::Interface::DSI
+        ),
+    }
 }
 
-fn connector_connected(state: &mut Reika, connector: connector::Info, crtc: crtc::Handle) {
-    let name = connector_name(&connector);
-    let Some(mode) = best_mode(&connector) else {
-        tracing::warn!(connector = name, "no modes; waiting for the monitor to list them");
-        return;
-    };
-    let dh = state.display_handle.clone();
-    let next_x = state
-        .space
-        .outputs()
-        .filter_map(|o| state.space.output_geometry(o))
-        .map(|g| g.loc.x + g.size.w)
-        .max()
-        .unwrap_or(0);
+/// Sets up every connected output as the settings say: which are used, at
+/// what mode, scale, position, and VRR policy. Runs on every device change
+/// and when the settings change.
+pub fn reconfigure(state: &mut Reika) {
+    let rules = state.settings.outputs.clone();
     let Some(b) = kms(state) else { return };
     let Some(device) = b.device.as_mut() else { return };
     let drm = device.manager.device();
+    let connected: Vec<(connector::Info, crtc::Handle, Monitor)> = device
+        .scanner
+        .crtcs()
+        .filter(|(info, _)| {
+            let non_desktop = property_value(drm, info.handle(), "non-desktop").is_some_and(|v| v != 0);
+            if non_desktop {
+                tracing::debug!(
+                    connector = connector_name(info),
+                    "a non-desktop display (a headset); not used"
+                );
+            }
+            !non_desktop
+        })
+        .map(|(info, crtc)| (info.clone(), crtc, monitor_of(drm, info)))
+        .collect();
+    let monitors: Vec<Monitor> = connected.iter().map(|c| c.2.clone()).collect();
+    let resolved = resolve(&monitors, &rules);
+    let positions = layout(&monitors, &resolved);
 
-    let non_desktop = property_value(drm, connector.handle(), "non-desktop").is_some_and(|v| v != 0);
-    if non_desktop {
-        tracing::info!(connector = name, "a non-desktop display (a headset); not used");
-        return;
+    let wanted: Vec<crtc::Handle> = connected
+        .iter()
+        .zip(&resolved)
+        .filter(|(_, r)| r.enabled && r.mode.is_some())
+        .map(|((_, crtc, _), _)| *crtc)
+        .collect();
+    let stale: Vec<crtc::Handle> = device
+        .surfaces
+        .keys()
+        .filter(|c| !wanted.contains(c))
+        .copied()
+        .collect();
+    for crtc in stale {
+        remove_surface(state, crtc);
     }
-    let info = display_info::for_connector(drm, connector.handle());
-    let make = info
-        .as_ref()
-        .and_then(|i| i.make())
-        .unwrap_or_else(|| "Unknown".into());
-    let model = info
-        .as_ref()
-        .and_then(|i| i.model())
-        .unwrap_or_else(|| "Unknown".into());
-    let serial = info.as_ref().and_then(|i| i.serial()).unwrap_or_default();
-    let (width_mm, height_mm) = connector.size().unwrap_or((0, 0));
-    let internal = matches!(
-        connector.interface(),
-        connector::Interface::EmbeddedDisplayPort | connector::Interface::LVDS | connector::Interface::DSI
-    );
-    let scale = default_scale(mode.size().0, width_mm, internal);
 
+    let mut placed = Vec::new();
+    for (i, (info, crtc, monitor)) in connected.iter().enumerate() {
+        let r = &resolved[i];
+        let Some(mode) = r.mode.filter(|_| r.enabled).map(|m| info.modes()[m]) else {
+            if r.enabled {
+                tracing::warn!(
+                    output = monitor.connector,
+                    "no modes yet; waiting for the monitor to list them"
+                );
+            }
+            continue;
+        };
+        let Some(output) = ensure_surface(state, info, *crtc, mode, monitor) else {
+            continue;
+        };
+        if let Some(surface) = kms(state)
+            .and_then(|b| b.device.as_mut())
+            .and_then(|d| d.surfaces.get_mut(crtc))
+        {
+            surface.vrr = r.vrr;
+        }
+        let position = positions[i].unwrap_or_default();
+        tracing::info!(
+            output = monitor.connector,
+            make = monitor.make,
+            model = monitor.model,
+            mode = format!(
+                "{}x{}@{:.2}",
+                mode.size().0,
+                mode.size().1,
+                f64::from(WlMode::from(mode).refresh) / 1000.0
+            ),
+            scale = r.scale,
+            ?position,
+            vrr = ?r.vrr,
+            size_mm = monitor.width_mm,
+            "output"
+        );
+        placed.push((output, r.scale, position));
+    }
+    state.place_outputs(&placed);
+    let handle = state.loop_handle.clone();
+    if let Some(b) = kms(state) {
+        b.schedule_redraw(&handle);
+    }
+}
+
+/// The output on a CRTC at a mode: set up, or switched to the mode.
+fn ensure_surface(
+    state: &mut Reika,
+    connector: &connector::Info,
+    crtc: crtc::Handle,
+    mode: smithay::reexports::drm::control::Mode,
+    monitor: &Monitor,
+) -> Option<Output> {
+    let dh = state.display_handle.clone();
+    let b = kms(state)?;
+    let device = b.device.as_mut()?;
+    let wl_mode = WlMode::from(mode);
+    if let Some(surface) = device.surfaces.get_mut(&crtc) {
+        if surface.mode != mode {
+            match surface.drm_output.use_mode::<_, OutputRenderElement>(
+                mode,
+                &mut device.renderer,
+                &DrmOutputRenderElements::default(),
+            ) {
+                Ok(()) => {
+                    surface.output.set_preferred(wl_mode);
+                    surface
+                        .output
+                        .change_current_state(Some(wl_mode), None, None, None);
+                    surface.mode = mode;
+                    tracing::info!(output = monitor.connector, "mode changed");
+                }
+                Err(e) => tracing::warn!(output = monitor.connector, "changing the mode: {e}"),
+            }
+        }
+        return Some(surface.output.clone());
+    }
+
+    let (width_mm, height_mm) = connector.size().unwrap_or((0, 0));
     let output = Output::new(
-        name.clone(),
+        monitor.connector.clone(),
         PhysicalProperties {
             size: (width_mm as i32, height_mm as i32).into(),
             subpixel: connector.subpixel().into(),
-            make: make.clone(),
-            model: model.clone(),
-            serial_number: serial,
+            make: monitor.make.clone(),
+            model: monitor.model.clone(),
+            serial_number: monitor.serial.clone(),
         },
     );
     let global = output.create_global::<Reika>(&dh);
-    let wl_mode = WlMode::from(mode);
-    let position = (next_x, 0).into();
     output.set_preferred(wl_mode);
-    output.change_current_state(
-        Some(wl_mode),
-        Some(Transform::Normal),
-        Some(Scale::Fractional(scale)),
-        Some(position),
-    );
-
+    output.change_current_state(Some(wl_mode), Some(Transform::Normal), None, None);
     let drm_output = match device.manager.lock().initialize_output::<_, OutputRenderElement>(
         crtc,
         mode,
@@ -643,14 +708,14 @@ fn connector_connected(state: &mut Reika, connector: connector::Info, crtc: crtc
     ) {
         Ok(o) => o,
         Err(e) => {
-            tracing::error!(connector = name, "setting up the output: {e}");
+            tracing::error!(output = monitor.connector, "setting up the output: {e}");
             dh.remove_global::<Reika>(global);
-            return;
+            return None;
         }
     };
     // SDR and no VRR, explicitly (previous attempt: a monitor stayed in HDR
-    // mode from an earlier session).
-    drm_output.with_compositor(|c| {
+    // mode from an earlier session). VRR follows the policy from the first frame.
+    let vrr_capable = drm_output.with_compositor(|c| {
         let surface = c.surface();
         let drm = device.manager.device();
         if let Some(value) = enum_value(drm, connector.handle(), "Colorspace", "Default") {
@@ -668,16 +733,11 @@ fn connector_connected(state: &mut Reika, connector: connector::Info, crtc: crtc
             );
         }
         let _ = c.use_vrr(false);
+        !matches!(
+            c.vrr_supported(connector.handle()),
+            Ok(smithay::backend::drm::VrrSupport::NotSupported) | Err(_)
+        )
     });
-    tracing::info!(
-        output = name,
-        make,
-        model,
-        mode = format!("{}x{}@{:.2}", mode.size().0, mode.size().1, f64::from(wl_mode.refresh) / 1000.0),
-        scale,
-        size_mm = ?(width_mm, height_mm),
-        "output"
-    );
     device.surfaces.insert(
         crtc,
         Surface {
@@ -689,16 +749,16 @@ fn connector_connected(state: &mut Reika, connector: connector::Info, crtc: crtc
             pending: false,
             dirty: true,
             timer: None,
+            vrr: Vrr::Off,
+            vrr_on: false,
+            vrr_capable,
         },
     );
-    state.space.map_output(&output, position);
-    let handle = state.loop_handle.clone();
-    if let Some(b) = kms(state) {
-        b.schedule_redraw(&handle);
-    }
+    Some(output)
 }
 
-fn connector_disconnected(state: &mut Reika, connector: &connector::Info, crtc: crtc::Handle) {
+/// Takes an output away (unplugged, turned off in the settings, or the GPU gone).
+fn remove_surface(state: &mut Reika, crtc: crtc::Handle) {
     let dh = state.display_handle.clone();
     let handle = state.loop_handle.clone();
     let Some(b) = kms(state) else { return };
@@ -709,7 +769,10 @@ fn connector_disconnected(state: &mut Reika, connector: &connector::Info, crtc: 
     if let Some(timer) = surface.timer {
         handle.remove(timer);
     }
-    tracing::info!(output = connector_name(connector), "output disconnected");
+    tracing::info!(output = surface.output.name(), "output removed");
+    let output = surface.output.clone();
+    // Dropping the output clears its CRTC: a turned-off monitor goes dark.
+    drop(surface.drm_output);
     let _ = device
         .manager
         .lock()
@@ -717,8 +780,6 @@ fn connector_disconnected(state: &mut Reika, connector: &connector::Info, crtc: 
             &mut device.renderer,
             &DrmOutputRenderElements::default(),
         );
-    let output = surface.output.clone();
-    drop(surface.drm_output);
     dh.disable_global::<Reika>(surface.global.clone());
     // Clients get a moment to see the global go before it is destroyed.
     let global = surface.global;
@@ -731,46 +792,6 @@ fn connector_disconnected(state: &mut Reika, connector: &connector::Info, crtc: 
     );
     output.leave_all();
     state.space.unmap_output(&output);
-}
-
-/// Switches a connected output to the mode it should have, if it differs.
-fn connector_changed(state: &mut Reika, connector: &connector::Info, crtc: crtc::Handle) {
-    let Some(mode) = best_mode(connector) else { return };
-    let Some(b) = kms(state) else { return };
-    let Some(device) = b.device.as_mut() else { return };
-    let Some(surface) = device.surfaces.get_mut(&crtc) else {
-        // Connected without modes before: set it up now.
-        connector_connected(state, connector.clone(), crtc);
-        return;
-    };
-    if surface.mode == mode {
-        return;
-    }
-    match surface.drm_output.use_mode::<_, OutputRenderElement>(
-        mode,
-        &mut device.renderer,
-        &DrmOutputRenderElements::default(),
-    ) {
-        Ok(()) => {
-            let wl_mode = WlMode::from(mode);
-            surface.output.set_preferred(wl_mode);
-            surface
-                .output
-                .change_current_state(Some(wl_mode), None, None, None);
-            surface.mode = mode;
-            tracing::info!(
-                output = surface.output.name(),
-                mode = format!(
-                    "{}x{}@{:.2}",
-                    mode.size().0,
-                    mode.size().1,
-                    f64::from(wl_mode.refresh) / 1000.0
-                ),
-                "mode changed"
-            );
-        }
-        Err(e) => tracing::warn!(output = surface.output.name(), "changing the mode: {e}"),
-    }
 }
 
 fn property_value(
@@ -863,6 +884,25 @@ fn render_one(state: &mut Reika, b: &mut KmsBackend, crtc: crtc::Handle) {
         return;
     }
     surface.dirty = false;
+    // VRR policy: on, off, or while a fullscreen window is on top (games).
+    let want_vrr = surface.vrr_capable
+        && match surface.vrr {
+            Vrr::Off => false,
+            Vrr::On => true,
+            Vrr::Fullscreen => state.fullscreen_on_top(&surface.output),
+        };
+    if want_vrr != surface.vrr_on {
+        match surface.drm_output.with_compositor(|c| c.use_vrr(want_vrr)) {
+            Ok(()) => {
+                surface.vrr_on = want_vrr;
+                tracing::info!(output = surface.output.name(), on = want_vrr, "VRR");
+            }
+            Err(e) => {
+                tracing::warn!(output = surface.output.name(), "VRR: {e:?}");
+                surface.vrr_capable = false;
+            }
+        }
+    }
     let elements = render::output_elements(state, &mut device.renderer, &surface.output);
     let result = surface
         .drm_output

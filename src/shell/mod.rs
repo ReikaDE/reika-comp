@@ -266,6 +266,35 @@ impl Reika {
         self.needs_redraw = true;
     }
 
+    /// Tells every Wayland surface the scale of the output it is mostly on
+    /// (`wp_fractional_scale_v1`, and `wl_surface.preferred_buffer_scale`
+    /// rounded up). Until M4 nothing did: clients drew at the integer scale
+    /// above and were scaled down, softer (M1: Avalonia reported 2 at 150 %).
+    /// Only changes are sent. X11 windows render at scale 1.
+    pub fn update_surface_scales(&self) {
+        use smithay::wayland::{compositor::send_surface_state, fractional_scale::with_fractional_scale};
+        let apply = |output: &Output,
+                     surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+                     states: &smithay::wayland::compositor::SurfaceData| {
+            let scale = output.current_scale();
+            with_fractional_scale(states, |fs| fs.set_preferred_scale(scale.fractional_scale()));
+            send_surface_state(surface, states, scale.integer_scale(), output.current_transform());
+        };
+        for window in self.space.elements().filter(|w| w.x11().is_none()) {
+            if let Some(output) = self.window_output(window) {
+                window
+                    .0
+                    .with_surfaces(|surface, states| apply(&output, surface, states));
+            }
+        }
+        for output in self.space.outputs() {
+            let map = smithay::desktop::layer_map_for_output(output);
+            for layer in map.layers() {
+                layer.with_surfaces(|surface, states| apply(output, surface, states));
+            }
+        }
+    }
+
     /// Every rule that matches a window, merged in order.
     pub fn rule_for(&self, window: &ReikaWindow) -> crate::config::Rule {
         let (app_id, title) = (window.app_id(), window.title());

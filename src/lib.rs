@@ -10,6 +10,7 @@ pub mod decoration;
 pub mod focus;
 pub mod input;
 pub mod logging;
+pub mod outputs;
 pub mod render;
 pub mod screenshot;
 pub mod script;

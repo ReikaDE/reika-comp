@@ -345,6 +345,9 @@ impl Reika {
             desk.hidden.retain(|(w, _)| w.alive());
         }
         self.refresh_workspaces();
+        if self.needs_redraw {
+            self.update_surface_scales();
+        }
         if self.animating() {
             self.needs_redraw = true;
         }
