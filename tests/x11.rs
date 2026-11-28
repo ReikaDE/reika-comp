@@ -177,6 +177,79 @@ fn override_redirect_windows_appear_where_x_put_them() {
         == Some((500, 250).into())));
 }
 
+/// Phase 1 exit test: Steam's clicked menus closed as soon as they opened.
+/// SDL asks to activate a menu it raises; the program's window must stay
+/// active with the keyboard, for that request and for a click on the menu.
+#[test]
+fn override_redirect_menus_never_take_the_focus() {
+    let mut f = Fixture::new(&["1920x1080"]);
+    let x = X::connect(f.start_xwayland());
+    let main = x.window((0, 0), (800, 600), false);
+    x.map(main);
+    assert!(f.pump_until(WAIT, mapped(main)));
+    let window = x11_window(&f.state, main).unwrap();
+    let loc = f.state.space.element_location(&window).unwrap();
+    let menu = x.window((loc.x as i16 + 50, loc.y as i16 + 80), (200, 200), true);
+    x.map(menu);
+    assert!(f.pump_until(WAIT, mapped(menu)));
+    let popup = x11_window(&f.state, menu).unwrap();
+
+    // The request, then a marker sent after it on the same connection.
+    x.message(menu, "_NET_ACTIVE_WINDOW", [1, 0, main, 0, 0]);
+    let marker = x.window((5, 5), (10, 10), true);
+    x.map(marker);
+    assert!(f.pump_until(WAIT, mapped(marker)), "the request was handled");
+    assert_eq!(
+        f.state.focused_window().as_ref(),
+        Some(&window),
+        "after the request"
+    );
+    assert!(window.is_activated() && !popup.is_activated());
+
+    f.click(f64::from(loc.x) + 100.0, f64::from(loc.y) + 130.0);
+    assert_eq!(f.state.focused_window().as_ref(), Some(&window), "after a click");
+    assert!(window.is_activated() && !popup.is_activated());
+}
+
+/// Raising a program's window (its own activation request, a click) keeps
+/// its open menus above it, but does not bring up another program's.
+#[test]
+fn raising_an_x11_window_keeps_its_menus_above() {
+    let mut f = Fixture::new(&["1920x1080"]);
+    let x = X::connect(f.start_xwayland());
+    let class = |id: u32, name: &[u8]| {
+        x.conn
+            .change_property8(PropMode::REPLACE, id, AtomEnum::WM_CLASS, AtomEnum::STRING, name)
+            .unwrap();
+    };
+    let main = x.window((0, 0), (800, 600), false);
+    let menu = x.window((700, 400), (200, 200), true);
+    let game = x.window((0, 0), (640, 480), false);
+    class(main, b"steam\0steam\0");
+    class(menu, b"steam\0steam\0");
+    class(game, b"game\0game\0");
+    for id in [main, menu, game] {
+        x.map(id);
+        assert!(f.pump_until(WAIT, mapped(id)));
+    }
+    let [main_w, menu_w, game_w] = [main, menu, game].map(|id| x11_window(&f.state, id).unwrap());
+    let order = |f: &Fixture| -> Vec<ReikaWindow> { f.state.space.elements().cloned().collect() };
+
+    f.state.raise(&game_w);
+    assert_eq!(
+        order(&f).last(),
+        Some(&game_w),
+        "another program's menu stays below"
+    );
+
+    x.message(main, "_NET_ACTIVE_WINDOW", [1, 0, 0, 0, 0]);
+    assert!(
+        f.pump_until(WAIT, |s| s.focused_window().as_ref() == Some(&main_w)),
+        "activated"
+    );
+    assert_eq!(order(&f), [game_w, main_w, menu_w], "the menu above its window");
+}
+
 /// Lesson: games in borderless mode came up as ordinary windows.
 #[test]
 fn borderless_output_sized_windows_are_fullscreen() {

@@ -404,13 +404,33 @@ impl Reika {
     /// `raise_element(_, true)` did, without a configure).
     pub fn raise(&mut self, window: &ReikaWindow) {
         self.space.raise_element(window, false);
+        // A program's X11 menus stay above its windows: programs activate
+        // their window with a menu open. Not other programs' (a stray menu
+        // over a fullscreen game would turn VRR off).
+        if window.x11().is_some() && !window.is_override_redirect() {
+            let app = window.app_id();
+            let menus: Vec<ReikaWindow> = self
+                .space
+                .elements()
+                .filter(|w| w.is_override_redirect() && w.app_id() == app)
+                .cloned()
+                .collect();
+            for menu in &menus {
+                self.space.raise_element(menu, false);
+            }
+        }
         self.needs_redraw = true;
     }
 
     /// Gives a window keyboard focus and activation, and deactivates every
     /// other window, minimized ones and those on other desktops included.
-    /// Every change sends a configure.
+    /// Every change sends a configure. Override-redirect windows are left
+    /// out: the focus stays where it is (a program whose window loses it
+    /// closes its menus, as Steam does).
     pub fn focus_window(&mut self, window: Option<&ReikaWindow>, serial: Serial) {
+        if window.is_some_and(|w| w.is_override_redirect()) {
+            return;
+        }
         let all = self.all_windows();
         for w in &all {
             let active = Some(w) == window;

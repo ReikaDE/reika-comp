@@ -435,7 +435,11 @@ impl XwmHandler for Reika {
     ) {
         // X11 programs may move focus among their own windows, or when an
         // X11 window already has it; otherwise they only ask for attention.
+        // Not for menus: SDL asks for one it raises (Steam's clicked menus).
         let Some(window) = self.x11_window(&x) else { return };
+        if window.is_override_redirect() {
+            return;
+        }
         let focus_is_x11 = self.keyboard_focus().is_some_and(|f| f.x11().is_some());
         if focus_is_x11 {
             self.activate(&window);

@@ -432,11 +432,12 @@ impl Reika {
             .env("XDG_SESSION_TYPE", "wayland")
             // X11 programs reach the input method through XIM (fcitx5's
             // server); Wayland ones use text-input-v3, so GTK_IM_MODULE and
-            // QT_IM_MODULE are left alone.
+            // QT_IM_MODULE are left alone. Qt 6 has no XIM: see below.
             .env(
                 "XMODIFIERS",
                 std::env::var("XMODIFIERS").unwrap_or_else(|_| "@im=fcitx".into()),
             )
+            .envs(qt_im_modules())
             .spawn();
         match child {
             Ok(mut child) => {
@@ -461,4 +462,14 @@ pub struct ClientState {
 impl ClientData for ClientState {
     fn initialized(&self, _client_id: ClientId) {}
     fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {}
+}
+
+/// Qt 6's input methods, first usable one first: `text-input-v3` on
+/// Wayland, else (XWayland, where Qt 6 has no XIM) fcitx5's own plugin.
+/// Nothing when the user chose one.
+fn qt_im_modules() -> Option<(&'static str, &'static str)> {
+    let chosen = ["QT_IM_MODULE", "QT_IM_MODULES"]
+        .iter()
+        .any(|v| std::env::var_os(v).is_some());
+    (!chosen).then_some(("QT_IM_MODULES", "wayland;fcitx"))
 }

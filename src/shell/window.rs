@@ -198,6 +198,12 @@ impl ReikaWindow {
     }
 
     /// The keyboard focus target for this window.
+    /// An X11 menu, tooltip, or the like, which the window manager leaves
+    /// alone: placed by its program, never focused or activated.
+    pub fn is_override_redirect(&self) -> bool {
+        self.x11().is_some_and(|x| x.is_override_redirect())
+    }
+
     pub fn focus_target(&self) -> Option<KeyboardFocus> {
         match self.x11() {
             Some(x) => Some(KeyboardFocus::X11(x.clone())),
