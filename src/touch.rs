@@ -64,8 +64,10 @@ impl Reika {
         let serial = SERIAL_COUNTER.next_serial();
         self.meta_tap = false;
         self.touch_points.insert(slot, pos);
+        self.hide_cursor_for_touch();
         let (under, frame) = self.pointer_target(pos);
         if frame.is_some() && self.touch_pointer.is_none() {
+            self.save_pointer_for_touch();
             self.touch_pointer = Some(slot);
             self.pointer_motion_to(pos, time);
             self.pointer_button(BTN_LEFT, ButtonState::Pressed, time);
@@ -76,6 +78,7 @@ impl Reika {
             self.focus_at(pos, serial);
         }
         self.last_button_serial = Some(serial);
+        self.touch_frame_pending = true;
         touch.down(
             self,
             under,
@@ -101,6 +104,7 @@ impl Reika {
             self.needs_redraw = true;
         }
         let under = self.pointer_target(pos).0;
+        self.touch_frame_pending = true;
         touch.motion(
             self,
             under,
@@ -123,12 +127,45 @@ impl Reika {
             return;
         }
         let serial = SERIAL_COUNTER.next_serial();
+        self.touch_frame_pending = true;
         touch.up(self, &UpEvent { slot, serial, time });
     }
 
+    /// Ends a frame of touch events, if any went to programs since the last
+    /// (frames of a finger working a window frame have none).
     pub fn touch_frame(&mut self) {
-        if let Some(touch) = self.seat.get_touch() {
+        if let Some(touch) = self.seat.get_touch()
+            && std::mem::take(&mut self.touch_frame_pending)
+        {
             touch.frame(self);
+        }
+    }
+
+    fn hide_cursor_for_touch(&mut self) {
+        if !self.cursor_hidden {
+            self.cursor_hidden = true;
+            self.needs_redraw = true;
+        }
+    }
+
+    /// Remembers where the pointer was before a finger takes it, once.
+    fn save_pointer_for_touch(&mut self) {
+        if self.pointer_before_touch.is_none() {
+            let pointer = self.seat.get_pointer().expect("pointer");
+            self.pointer_before_touch = Some(pointer.current_location());
+        }
+    }
+
+    /// The mouse or touchpad is used again: the cursor shows, where it was
+    /// before a touch moved the pointer (as KDE has it).
+    pub fn pointer_back(&mut self) {
+        if std::mem::take(&mut self.cursor_hidden) {
+            self.needs_redraw = true;
+        }
+        if self.touch_pointer.is_none()
+            && let Some(pos) = self.pointer_before_touch.take()
+        {
+            self.pointer_motion_to(pos, InputTime::now());
         }
     }
 
@@ -146,6 +183,7 @@ impl Reika {
             }
         }
         touch.cancel(self);
+        self.touch_frame_pending = false;
         self.touch_points.clear();
         if self.touch_pointer.take().is_some() {
             self.pointer_button(BTN_LEFT, ButtonState::Released, InputTime::now());
@@ -177,6 +215,7 @@ impl Reika {
             .get(&start.slot)
             .copied()
             .unwrap_or(start.location);
+        self.save_pointer_for_touch();
         // Smithay sends a cancel only within a frame: a motion opens one.
         touch.motion(
             self,

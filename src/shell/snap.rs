@@ -98,6 +98,8 @@ impl Snap {
 
 /// How close to a screen edge the pointer must be to snap.
 const EDGE: f64 = 2.0;
+/// The same for a finger, which a raised bezel keeps from the very edge.
+pub const TOUCH_EDGE: f64 = 32.0;
 /// Length of the corner regions along each edge, logical pixels.
 const CORNER: f64 = 96.0;
 
@@ -120,10 +122,16 @@ impl Reika {
         };
         let (x0, y0) = (geo.loc.x, geo.loc.y);
         let (x1, y1) = (x0 + geo.size.w, y0 + geo.size.h);
-        let left = pos.x < x0 + EDGE && open(x0 - 1.0, pos.y);
-        let right = pos.x >= x1 - EDGE && open(x1 + 1.0, pos.y);
-        let top = pos.y < y0 + EDGE && open(pos.x, y0 - 1.0);
-        let bottom = pos.y >= y1 - EDGE && open(pos.x, y1 + 1.0);
+        const { assert!(TOUCH_EDGE < CORNER) };
+        let edge = if self.touch_pointer.is_some() {
+            TOUCH_EDGE
+        } else {
+            EDGE
+        };
+        let left = pos.x < x0 + edge && open(x0 - 1.0, pos.y);
+        let right = pos.x >= x1 - edge && open(x1 + 1.0, pos.y);
+        let top = pos.y < y0 + edge && open(pos.x, y0 - 1.0);
+        let bottom = pos.y >= y1 - edge && open(pos.x, y1 + 1.0);
         let near_top = pos.y < y0 + CORNER;
         let near_bottom = pos.y >= y1 - CORNER;
         let near_left = pos.x < x0 + CORNER;

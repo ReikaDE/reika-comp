@@ -7,12 +7,17 @@
 mod common;
 
 use common::*;
+use reika_comp::shell::Snap;
 use reika_comp::{
     Options,
     reika_config::{Layers, write_atomic},
     shell::{FramePart, ReikaWindow},
 };
-use smithay::utils::{Logical, Point};
+use smithay::{
+    backend::input::{ButtonState, InputTime},
+    input::pointer::CursorImageStatus,
+    utils::{Logical, Point},
+};
 use wayland_client::{Proxy, protocol::wl_seat::Capability};
 
 const BLUE: u32 = 0xff33_6699;
@@ -160,8 +165,8 @@ fn a_finger_on_the_title_bar_moves_the_window() {
         before + Point::from((200, 100))
     );
     assert!(
-        c.touch_events().is_empty(),
-        "frame touches stay with the compositor"
+        c.state.touches.is_empty(),
+        "frame touches stay with the compositor, frames included"
     );
     assert!(
         f.state.seat.get_pointer().unwrap().grab_start_data().is_none(),
@@ -286,4 +291,74 @@ fn a_cancelled_touch_is_cancelled_for_the_program() {
     f.state.after_round();
     f.roundtrip(&mut c);
     assert_eq!(c.touch_events().last(), Some(&TouchEvent::Cancel));
+}
+
+/// Previous run: the edge zones were hard to reach past the laptop's
+/// raised bezel. A finger snaps from 32 pixels off the edge, the mouse
+/// still only at the edge.
+#[test]
+fn a_finger_snaps_short_of_the_edge() {
+    let (mut f, _c, w) = touching();
+    let window = f.window(&w);
+    let at = part(&f, &window, FramePart::Title);
+    f.touch_down(0, at);
+    f.touch_move(0, (at.0 + 20.0, at.1 + 20.0));
+    f.touch_move(0, (20.0, 500.0));
+    f.touch_up(0);
+    assert_eq!(window.data().snap, Some(Snap::Left));
+
+    // Maximize at the top.
+    let window2 = window.clone();
+    f.state.restore_window(&window2);
+    f.state.after_round();
+    let at = part(&f, &window, FramePart::Title);
+    f.touch_down(0, at);
+    f.touch_move(0, (at.0 + 20.0, at.1 + 20.0));
+    f.touch_move(0, (900.0, 25.0));
+    assert!(matches!(
+        f.state.snap_preview,
+        Some((_, reika_comp::shell::Zone::Maximize))
+    ));
+    f.touch_up(0);
+
+    // The mouse 20 pixels from the edge: no zone.
+    let window = f.window(&w);
+    f.state.restore_window(&window);
+    f.state.after_round();
+    let at = part(&f, &window, FramePart::Title);
+    f.move_pointer(at.0, at.1);
+    f.state
+        .pointer_button(BTN_LEFT, ButtonState::Pressed, InputTime::now());
+    f.move_pointer(at.0 + 20.0, at.1 + 20.0);
+    f.move_pointer(20.0, 500.0);
+    assert_eq!(f.state.snap_preview, None);
+    f.state
+        .pointer_button(BTN_LEFT, ButtonState::Released, InputTime::now());
+}
+
+/// Previous run: the cursor followed the finger. It hides from the first
+/// touch and comes back, where it was, with the mouse or touchpad.
+#[test]
+fn the_cursor_hides_for_touch_and_comes_back_where_it_was() {
+    let (mut f, _c, w) = touching();
+    f.move_pointer(100.0, 100.0);
+    assert!(!matches!(f.state.effective_cursor(), CursorImageStatus::Hidden));
+
+    let window = f.window(&w);
+    let at = part(&f, &window, FramePart::Title);
+    f.touch_down(0, at);
+    f.touch_move(0, (at.0 + 150.0, at.1 + 80.0));
+    assert!(matches!(f.state.effective_cursor(), CursorImageStatus::Hidden));
+    f.touch_up(0);
+    assert!(matches!(f.state.effective_cursor(), CursorImageStatus::Hidden));
+
+    f.nudge_pointer(5.0, 0.0);
+    assert!(!matches!(f.state.effective_cursor(), CursorImageStatus::Hidden));
+    assert_eq!(f.pointer_location(), Point::from((105.0, 100.0)));
+
+    // A tap on a program hides it too, and leaves the pointer alone.
+    let o = origin(&f, &window);
+    f.tap_screen((o.x + 40.0, o.y + 40.0));
+    assert!(matches!(f.state.effective_cursor(), CursorImageStatus::Hidden));
+    assert_eq!(f.pointer_location(), Point::from((105.0, 100.0)));
 }

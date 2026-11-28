@@ -113,6 +113,12 @@ pub struct Reika {
     >,
     /// The finger acting as the left button (on a window frame).
     pub touch_pointer: Option<smithay::backend::input::TouchSlot>,
+    /// The cursor is hidden: the touchscreen is in use (until the mouse or
+    /// touchpad is), and where the pointer was before a touch moved it.
+    pub cursor_hidden: bool,
+    pub pointer_before_touch: Option<smithay::utils::Point<f64, smithay::utils::Logical>>,
+    /// Touch events went to Smithay since the last frame.
+    pub touch_frame_pending: bool,
     /// The finger dragging (drag and drop by touch).
     pub dnd_touch: Option<smithay::backend::input::TouchSlot>,
 
@@ -300,6 +306,9 @@ impl Reika {
             touch_points: Default::default(),
             touch_pointer: None,
             dnd_touch: None,
+            cursor_hidden: false,
+            pointer_before_touch: None,
+            touch_frame_pending: false,
             compositor_state,
             xdg_shell_state,
             xdg_decoration_state,

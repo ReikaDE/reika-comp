@@ -40,6 +40,9 @@ impl Reika {
     /// and resizes, and over nothing; otherwise the client's.
     pub fn effective_cursor(&self) -> CursorImageStatus {
         use smithay::input::pointer::CursorIcon;
+        if self.cursor_hidden {
+            return CursorImageStatus::Hidden;
+        }
         if let Some(icon) = self.grab_cursor {
             return CursorImageStatus::Named(icon);
         }

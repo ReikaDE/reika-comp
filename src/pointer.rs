@@ -68,6 +68,7 @@ impl Reika {
         delta_unaccel: Point<f64, Logical>,
         time: InputTime,
     ) {
+        self.pointer_back();
         let pointer = self.seat.get_pointer().expect("pointer");
         let pos = pointer.current_location();
         let under = self.pointer_target(pos).0;

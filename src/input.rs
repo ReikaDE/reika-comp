@@ -48,6 +48,7 @@ impl Reika {
                 self.pointer_motion_relative(event.delta(), event.delta_unaccel(), Event::time(&event));
             }
             InputEvent::PointerMotionAbsolute { event } => {
+                self.pointer_back();
                 let Some(output) = self.space.outputs().next().cloned() else {
                     return;
                 };
@@ -56,9 +57,13 @@ impl Reika {
                 self.pointer_motion_to(pos, Event::time(&event));
             }
             InputEvent::PointerButton { event } => {
+                self.pointer_back();
                 self.pointer_button(event.button_code(), event.state(), Event::time(&event))
             }
-            InputEvent::PointerAxis { event } => self.pointer_axis::<I>(&event),
+            InputEvent::PointerAxis { event } => {
+                self.pointer_back();
+                self.pointer_axis::<I>(&event)
+            }
             InputEvent::TouchDown { event } => {
                 if let Some(pos) = self.touch_position(|size| event.position_transformed(size)) {
                     self.touch_down(event.slot(), pos, Event::time(&event));
