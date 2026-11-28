@@ -33,6 +33,8 @@ use smithay::{
 
 use crate::{
     backend::Backend,
+    limits,
+    listener::Listener,
     privilege::{self, Trust},
     shell::{FramePart, ReikaWindow},
     theme::Theme,
@@ -369,9 +371,12 @@ impl Reika {
     fn listen(socket: ListeningSocketSource, loop_handle: &LoopHandle<'static, Reika>) -> OsString {
         let name = socket.socket_name().to_os_string();
         loop_handle
-            .insert_source(socket, |stream, _, state| {
-                state.accept_client(stream);
-            })
+            .insert_source(
+                Listener::new(socket, "Wayland socket", |_| true),
+                |stream, _, state| {
+                    state.accept_client(stream);
+                },
+            )
             .expect("socket source");
         name
     }
@@ -443,8 +448,8 @@ impl Reika {
                 "XMODIFIERS",
                 std::env::var("XMODIFIERS").unwrap_or_else(|_| "@im=fcitx".into()),
             )
-            .envs(qt_im_modules())
-            .spawn();
+            .envs(qt_im_modules());
+        let child = limits::restore_in(child).spawn();
         match child {
             Ok(mut child) => {
                 tracing::info!(command, pid = child.id(), "started");

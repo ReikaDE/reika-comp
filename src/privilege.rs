@@ -12,7 +12,6 @@
 
 use std::{
     collections::BTreeMap,
-    convert::Infallible,
     ffi::c_int,
     fs, io,
     os::{
@@ -25,14 +24,14 @@ use std::{
 
 use serde::Deserialize;
 use smithay::{
-    reexports::{
-        calloop::{self, EventSource, Poll, PostAction, Readiness, Token, TokenFactory},
-        wayland_server::Client,
-    },
+    reexports::wayland_server::Client,
     wayland::security_context::{SecurityContext, SecurityContextHandler, SecurityContextListenerSource},
 };
 
-use crate::state::{ClientState, Reika};
+use crate::{
+    listener::{self, Listener},
+    state::{ClientState, Reika},
+};
 
 /// Protocols that need a privilege.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -264,56 +263,15 @@ impl SecurityContextHandler for Reika {
             instance = context.instance_id,
             "security context"
         );
-        let inserted = self
-            .loop_handle
-            .insert_source(ContextListener(source), |stream, _, state| {
-                state.insert_client(stream, Trust::Sandboxed);
-            });
+        // Its descriptors come from a client. One that is not a listening
+        // socket never will be, so it is removed; a shortage passes.
+        let source = Listener::new(source, "security context", listener::is_shortage);
+        let inserted = self.loop_handle.insert_source(source, |stream, _, state| {
+            state.insert_client(stream, Trust::Sandboxed);
+        });
         if let Err(e) = inserted {
             tracing::warn!("security context: cannot listen: {e}");
         }
-    }
-}
-
-/// Smithay's listener, removed when it fails. Its descriptors come from a
-/// client, and an error from a source ends the event loop: one that is not
-/// a listening socket would end the session.
-struct ContextListener(SecurityContextListenerSource);
-
-impl EventSource for ContextListener {
-    type Event = UnixStream;
-    type Metadata = ();
-    type Ret = ();
-    type Error = Infallible;
-
-    fn process_events<F>(
-        &mut self,
-        readiness: Readiness,
-        token: Token,
-        callback: F,
-    ) -> Result<PostAction, Infallible>
-    where
-        F: FnMut(UnixStream, &mut ()),
-    {
-        Ok(self
-            .0
-            .process_events(readiness, token, callback)
-            .unwrap_or_else(|e| {
-                tracing::warn!("security context: {e}; it takes no more connections");
-                PostAction::Remove
-            }))
-    }
-
-    fn register(&mut self, poll: &mut Poll, tokens: &mut TokenFactory) -> calloop::Result<()> {
-        self.0.register(poll, tokens)
-    }
-
-    fn reregister(&mut self, poll: &mut Poll, tokens: &mut TokenFactory) -> calloop::Result<()> {
-        self.0.reregister(poll, tokens)
-    }
-
-    fn unregister(&mut self, poll: &mut Poll) -> calloop::Result<()> {
-        self.0.unregister(poll)
     }
 }
 

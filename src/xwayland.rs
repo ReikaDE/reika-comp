@@ -47,7 +47,7 @@ use smithay::{
     },
 };
 
-use crate::{shell::ReikaWindow, state::Reika};
+use crate::{limits, shell::ReikaWindow, state::Reika};
 
 /// How long programs wait for Xwayland before starting without `DISPLAY`.
 pub const READY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -74,16 +74,18 @@ pub fn start(state: &mut Reika, on_ready: impl FnOnce(&mut Reika, Option<u32>) +
         Ok(w) => Stdio::from(OwnedFd::from(w)),
         Err(_) => Stdio::null(),
     };
-    let spawned = XWayland::spawn(
-        &state.display_handle,
-        None,
-        std::iter::empty::<(String, String)>(),
-        std::iter::empty::<String>(),
-        true,
-        Stdio::from(OwnedFd::from(writer)),
-        stderr,
-        |_| (),
-    );
+    let spawned = limits::with_original(|| {
+        XWayland::spawn(
+            &state.display_handle,
+            None,
+            std::iter::empty::<(String, String)>(),
+            std::iter::empty::<String>(),
+            true,
+            Stdio::from(OwnedFd::from(writer)),
+            stderr,
+            |_| (),
+        )
+    });
     let (xwayland, client) = match spawned {
         Ok(spawned) => spawned,
         Err(e) => {

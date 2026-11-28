@@ -6,7 +6,7 @@ use std::time::Duration;
 use reika_comp::{
     Options, Reika,
     backend::{self, headless::OutputSpec},
-    logging,
+    limits, logging,
 };
 use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
 
@@ -100,6 +100,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let log = logging::init();
     tracing::info!(version = env!("CARGO_PKG_VERSION"), log = ?log, "reika-comp starting");
+    limits::raise();
 
     let mut event_loop: EventLoop<'static, Reika> = EventLoop::try_new()?;
     let display: Display<Reika> = Display::new()?;
