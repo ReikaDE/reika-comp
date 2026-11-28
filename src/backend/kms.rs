@@ -327,11 +327,13 @@ pub fn init(
                 if let Some(b) = kms(state) {
                     b.input_devices.push(device.clone());
                 }
+                touchscreens_changed(state);
             }
             InputEvent::DeviceRemoved { device } => {
                 if let Some(b) = kms(state) {
                     b.input_devices.retain(|d| d != device);
                 }
+                touchscreens_changed(state);
             }
             _ => {}
         }
@@ -376,6 +378,15 @@ fn kms(state: &mut Reika) -> Option<&mut KmsBackend> {
         Backend::Kms(b) => Some(b),
         _ => None,
     }
+}
+
+fn touchscreens_changed(state: &mut Reika) {
+    let any = kms(state).is_some_and(|b| {
+        b.input_devices
+            .iter()
+            .any(|d| d.has_capability(DeviceCapability::Touch))
+    });
+    state.set_touch_available(any);
 }
 
 fn log_input_device(device: &smithay::reexports::input::Device) {

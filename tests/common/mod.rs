@@ -31,7 +31,7 @@ use wayland_client::{
     Connection, Dispatch, EventQueue, QueueHandle, WEnum,
     protocol::{
         wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_registry, wl_seat,
-        wl_shm, wl_shm_pool, wl_surface,
+        wl_shm, wl_shm_pool, wl_surface, wl_touch,
     },
 };
 use wayland_protocols::ext::workspace::v1::client::{
@@ -327,6 +327,32 @@ impl Fixture {
         self.state.seat.get_pointer().unwrap().current_location()
     }
 
+    /// A finger down on the touchscreen at a point (compositor space).
+    pub fn touch_down(&mut self, slot: u32, (x, y): (f64, f64)) {
+        self.state
+            .touch_down(Some(slot).into(), (x, y).into(), InputTime::now());
+        self.state.touch_frame();
+        self.state.after_round();
+    }
+
+    pub fn touch_move(&mut self, slot: u32, (x, y): (f64, f64)) {
+        self.state
+            .touch_motion(Some(slot).into(), (x, y).into(), InputTime::now());
+        self.state.touch_frame();
+        self.state.after_round();
+    }
+
+    pub fn touch_up(&mut self, slot: u32) {
+        self.state.touch_up(Some(slot).into(), InputTime::now());
+        self.state.touch_frame();
+        self.state.after_round();
+    }
+
+    pub fn tap_screen(&mut self, at: (f64, f64)) {
+        self.touch_down(0, at);
+        self.touch_up(0);
+    }
+
     /// A touchpad swipe with `fingers`, in `steps` equal updates covering (dx, dy).
     pub fn swipe(&mut self, fingers: u32, (dx, dy): (f64, f64), steps: u32, cancelled: bool) {
         self.state.swipe_begin(fingers, InputTime::now());
@@ -448,6 +474,101 @@ pub struct ClientState {
     pub gestures: Vec<GestureEvent>,
     /// Shortcuts inhibitor: true for active, false for inactive.
     pub inhibitor: Vec<bool>,
+    /// The seat's latest capabilities.
+    pub capabilities: Option<wl_seat::Capability>,
+    pub touch: Option<wl_touch::WlTouch>,
+    pub touches: Vec<TouchEvent>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum TouchEvent {
+    /// Surface protocol ID, touch ID, surface-local position, serial.
+    Down {
+        surface: u32,
+        id: i32,
+        at: (f64, f64),
+        serial: u32,
+    },
+    Motion {
+        id: i32,
+        at: (f64, f64),
+    },
+    Up {
+        id: i32,
+    },
+    Frame,
+    Cancel,
+}
+
+impl Dispatch<wl_seat::WlSeat, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &wl_seat::WlSeat,
+        event: wl_seat::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_seat::Event::Capabilities {
+            capabilities: WEnum::Value(c),
+        } = event
+        {
+            state.capabilities = Some(c);
+        }
+    }
+}
+
+impl Dispatch<wl_touch::WlTouch, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &wl_touch::WlTouch,
+        event: wl_touch::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use wayland_client::Proxy;
+        state.touches.push(match event {
+            wl_touch::Event::Down {
+                surface,
+                id,
+                x,
+                y,
+                serial,
+                ..
+            } => TouchEvent::Down {
+                surface: surface.id().protocol_id(),
+                id,
+                at: (x, y),
+                serial,
+            },
+            wl_touch::Event::Motion { id, x, y, .. } => TouchEvent::Motion { id, at: (x, y) },
+            wl_touch::Event::Up { id, .. } => TouchEvent::Up { id },
+            wl_touch::Event::Frame => TouchEvent::Frame,
+            wl_touch::Event::Cancel => TouchEvent::Cancel,
+            _ => return,
+        });
+    }
+}
+
+impl TestClient {
+    /// The seat's touch device (once the seat has touch).
+    pub fn touch(&mut self) -> wl_touch::WlTouch {
+        let seat = self.state.seat.clone().unwrap();
+        let touch = seat.get_touch(&self.qh, ());
+        self.state.touch = Some(touch.clone());
+        touch
+    }
+
+    /// Touch events other than frames.
+    pub fn touch_events(&self) -> Vec<TouchEvent> {
+        self.state
+            .touches
+            .iter()
+            .filter(|e| **e != TouchEvent::Frame)
+            .cloned()
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1395,7 +1516,6 @@ wayland_client::delegate_noop!(ClientState: ignore wl_surface::WlSurface);
 wayland_client::delegate_noop!(ClientState: ignore wl_shm::WlShm);
 wayland_client::delegate_noop!(ClientState: ignore wl_shm_pool::WlShmPool);
 wayland_client::delegate_noop!(ClientState: ignore wl_buffer::WlBuffer);
-wayland_client::delegate_noop!(ClientState: ignore wl_seat::WlSeat);
 wayland_client::delegate_noop!(ClientState: ignore wl_output::WlOutput);
 wayland_client::delegate_noop!(ClientState: ignore xdg_positioner::XdgPositioner);
 wayland_client::delegate_noop!(ClientState: ignore zwlr_layer_shell_v1::ZwlrLayerShellV1);

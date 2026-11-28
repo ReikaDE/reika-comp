@@ -126,6 +126,12 @@ click = "default"
 # pointer. 3 or 4, or 0 for none.
 desktop-swipe = 4
 
+[touchscreen]
+# The monitor a touchscreen covers: a connector name or "make model", as
+# for [[outputs]] (patterns with * and ?). Empty: the laptop panel, else the
+# first monitor.
+output = ""
+
 [desktops]
 # Number of virtual desktops, 1 to 6. Desktops are shared by every screen.
 count = 4

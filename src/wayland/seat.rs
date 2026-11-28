@@ -72,11 +72,13 @@ impl DndGrabHandler for Reika {
         _location: Point<f64, Logical>,
     ) {
         self.dnd_icon = None;
+        self.dnd_touch = None;
         self.needs_redraw = true;
     }
 
     fn cancelled(&mut self, _seat: Seat<Self>, _location: Point<f64, Logical>) {
         self.dnd_icon = None;
+        self.dnd_touch = None;
         self.needs_redraw = true;
     }
 }
@@ -101,8 +103,20 @@ impl WaylandDndGrabHandler for Reika {
                 let grab = DnDGrab::new_pointer(&self.display_handle, start, source, seat);
                 pointer.set_grab(self, grab, serial, Focus::Keep);
             }
-            // No touch input before the KMS backend (Phase 1 M4).
-            GrabType::Touch => source.cancel(),
+            GrabType::Touch => {
+                let Some(touch) = seat.get_touch() else {
+                    source.cancel();
+                    return;
+                };
+                let Some(start) = touch.grab_start_data() else {
+                    source.cancel();
+                    return;
+                };
+                self.dnd_icon = icon;
+                self.dnd_touch = Some(start.slot);
+                let grab = DnDGrab::new_touch(&self.display_handle, start, source, seat);
+                touch.set_grab(self, grab, serial);
+            }
         }
     }
 }

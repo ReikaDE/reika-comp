@@ -96,7 +96,9 @@ impl XdgShellHandler for Reika {
         let Some(window) = self.find_window(surface.wl_surface()) else {
             return;
         };
-        let Some(start) = check_grab(&seat, surface.wl_surface(), serial) else {
+        let Some(start) = check_grab(&seat, surface.wl_surface(), serial)
+            .or_else(|| self.take_touch_for_grab(surface.wl_surface(), serial))
+        else {
             return;
         };
         self.start_move(&window, start, serial);
@@ -112,7 +114,9 @@ impl XdgShellHandler for Reika {
         let Some(window) = self.find_window(surface.wl_surface()) else {
             return;
         };
-        let Some(start) = check_grab(&seat, surface.wl_surface(), serial) else {
+        let Some(start) = check_grab(&seat, surface.wl_surface(), serial)
+            .or_else(|| self.take_touch_for_grab(surface.wl_surface(), serial))
+        else {
             return;
         };
         self.start_resize(&window, edges, start, serial);

@@ -35,6 +35,7 @@ pub struct Settings {
     pub mouse: Pointer,
     pub touchpad: Touchpad,
     pub gestures: Gestures,
+    pub touchscreen: Touchscreen,
     pub rules: Vec<Rule>,
     pub outputs: Vec<crate::outputs::OutputRule>,
     pub bindings: BTreeMap<String, String>,
@@ -163,6 +164,14 @@ pub enum ClickMethod {
     Default,
     Areas,
     Fingers,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Touchscreen {
+    /// The output it covers, as `[[outputs]] match` names them; empty: the
+    /// laptop panel, else the first output.
+    pub output: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -749,6 +758,7 @@ mod tests {
                 "outputs",
                 "rules",
                 "touchpad",
+                "touchscreen",
                 "version",
                 "windows"
             ]
@@ -785,6 +795,7 @@ mod tests {
             ]
         );
         assert_eq!(sub("gestures"), ["desktop-swipe"]);
+        assert_eq!(sub("touchscreen"), ["output"]);
     }
 
     #[test]

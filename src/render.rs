@@ -72,16 +72,23 @@ pub fn output_elements(
     let scale = output.current_scale().fractional_scale();
 
     let pointer = state.seat.get_pointer().expect("pointer").current_location();
+    // The drag icon follows the dragging finger, or the pointer.
+    let drag = state
+        .dnd_touch
+        .and_then(|slot| state.touch_points.get(&slot).copied())
+        .unwrap_or(pointer);
+    if let Some(icon) = &state.dnd_icon
+        && output_geo.to_f64().contains(drag)
+    {
+        let loc = (drag - output_geo.loc.to_f64()).to_physical(scale).to_i32_round();
+        elements.extend(
+            render_elements_from_surface_tree(renderer, icon, loc, scale, 1.0, Kind::Unspecified)
+                .into_iter()
+                .map(OutputRenderElement::Surface),
+        );
+    }
     if output_geo.to_f64().contains(pointer) {
         let local = pointer - output_geo.loc.to_f64();
-        if let Some(icon) = &state.dnd_icon {
-            let loc = local.to_physical(scale).to_i32_round();
-            elements.extend(
-                render_elements_from_surface_tree(renderer, icon, loc, scale, 1.0, Kind::Unspecified)
-                    .into_iter()
-                    .map(OutputRenderElement::Surface),
-            );
-        }
         match state.effective_cursor() {
             CursorImageStatus::Surface(surface) => {
                 let hotspot = cursor_hotspot(&surface);

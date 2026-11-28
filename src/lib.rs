@@ -18,6 +18,7 @@ pub mod script;
 pub mod shell;
 pub mod state;
 pub mod theme;
+pub mod touch;
 mod wayland;
 pub mod xwayland;
 

@@ -106,6 +106,15 @@ pub struct Reika {
     /// The keyboard focus changed: pointer constraints are checked after
     /// the round (the keyboard is locked while it reports the change).
     pub check_pointer_constraint: bool,
+    /// Where each finger on the touchscreen is.
+    pub touch_points: std::collections::HashMap<
+        smithay::backend::input::TouchSlot,
+        smithay::utils::Point<f64, smithay::utils::Logical>,
+    >,
+    /// The finger acting as the left button (on a window frame).
+    pub touch_pointer: Option<smithay::backend::input::TouchSlot>,
+    /// The finger dragging (drag and drop by touch).
+    pub dnd_touch: Option<smithay::backend::input::TouchSlot>,
 
     // Protocol state.
     pub compositor_state: CompositorState,
@@ -288,6 +297,9 @@ impl Reika {
             dnd_icon: None,
             gesture: None,
             check_pointer_constraint: false,
+            touch_points: Default::default(),
+            touch_pointer: None,
+            dnd_touch: None,
             compositor_state,
             xdg_shell_state,
             xdg_decoration_state,

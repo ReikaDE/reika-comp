@@ -7,7 +7,7 @@ use smithay::{
     backend::input::{
         AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, GestureBeginEvent, GestureEndEvent,
         GesturePinchUpdateEvent, GestureSwipeUpdateEvent, InputBackend, InputEvent, InputTime, KeyState,
-        KeyboardKeyEvent, Keycode, PointerAxisEvent, PointerButtonEvent,
+        KeyboardKeyEvent, Keycode, PointerAxisEvent, PointerButtonEvent, TouchEvent,
     },
     input::{
         keyboard::{FilterResult, Keysym},
@@ -59,6 +59,19 @@ impl Reika {
                 self.pointer_button(event.button_code(), event.state(), Event::time(&event))
             }
             InputEvent::PointerAxis { event } => self.pointer_axis::<I>(&event),
+            InputEvent::TouchDown { event } => {
+                if let Some(pos) = self.touch_position(|size| event.position_transformed(size)) {
+                    self.touch_down(event.slot(), pos, Event::time(&event));
+                }
+            }
+            InputEvent::TouchMotion { event } => {
+                if let Some(pos) = self.touch_position(|size| event.position_transformed(size)) {
+                    self.touch_motion(event.slot(), pos, Event::time(&event));
+                }
+            }
+            InputEvent::TouchUp { event } => self.touch_up(event.slot(), Event::time(&event)),
+            InputEvent::TouchFrame { .. } => self.touch_frame(),
+            InputEvent::TouchCancel { .. } => self.touch_cancel(),
             InputEvent::GestureSwipeBegin { event } => self.swipe_begin(event.fingers(), Event::time(&event)),
             InputEvent::GestureSwipeUpdate { event } => {
                 self.swipe_update(GestureSwipeUpdateEvent::delta(&event), Event::time(&event))
@@ -324,6 +337,27 @@ impl Reika {
         self.needs_redraw = true;
     }
 
+    /// A press (click or touch) at a point: raises and focuses the window
+    /// there; a panel that takes the keyboard gets it, one that never does
+    /// leaves focus alone and never raises windows; the desktop clears focus.
+    pub(crate) fn focus_at(&mut self, pos: Point<f64, Logical>, serial: smithay::utils::Serial) {
+        match self.hit(pos) {
+            Some(Hit::Window { window, .. }) => {
+                self.raise(&window);
+                if !window.is_activated() || !self.wl_focus_is(&window) {
+                    self.focus_window(Some(&window), serial);
+                }
+            }
+            Some(Hit::Layer { layer, .. }) => {
+                use smithay::wayland::shell::wlr_layer::KeyboardInteractivity;
+                if layer.cached_state().keyboard_interactivity != KeyboardInteractivity::None {
+                    self.set_keyboard_focus(Some(layer.wl_surface().clone().into()));
+                }
+            }
+            None => self.focus_window(None, serial),
+        }
+    }
+
     pub fn pointer_button(&mut self, button: u32, state: ButtonState, time: InputTime) {
         let serial = SERIAL_COUNTER.next_serial();
         let pointer = self.seat.get_pointer().expect("pointer");
@@ -335,23 +369,7 @@ impl Reika {
             self.dismiss_popups_outside(pos);
         }
         if state == ButtonState::Pressed && !pointer.is_grabbed() {
-            match self.hit(pos) {
-                Some(Hit::Window { window, .. }) => {
-                    self.raise(&window);
-                    if !window.is_activated() || !self.wl_focus_is(&window) {
-                        self.focus_window(Some(&window), serial);
-                    }
-                }
-                Some(Hit::Layer { layer, .. }) => {
-                    // A panel that takes the keyboard gets it on a click;
-                    // one that never does leaves focus alone. Never raises windows.
-                    use smithay::wayland::shell::wlr_layer::KeyboardInteractivity;
-                    if layer.cached_state().keyboard_interactivity != KeyboardInteractivity::None {
-                        self.set_keyboard_focus(Some(layer.wl_surface().clone().into()));
-                    }
-                }
-                None => self.focus_window(None, serial),
-            }
+            self.focus_at(pos, serial);
             if let Some((window, part)) = self.frame_hover.clone() {
                 self.frame_pressed = Some((window.clone(), part));
                 let start = GrabStartData {
