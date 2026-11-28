@@ -24,15 +24,62 @@ use smithay::{
 use smithay::{desktop::space::SpaceElement, utils::Rectangle};
 
 use crate::{
+    color::{self, Description, element::ColorElement},
     shell::{ReikaWindow, Slot, WindowRenderElement},
     state::Reika,
 };
 
+// Every element carries a color description and is drawn into the
+// output's blending space (`color`): client surfaces with their own, the
+// cursor and window frames with the theme's sRGB.
 render_elements! {
     pub OutputRenderElement<=GlesRenderer>;
-    Window = WindowRenderElement,
-    Cursor = crate::cursor::CursorElement,
-    Surface = WaylandSurfaceRenderElement<GlesRenderer>,
+    Frame = crate::decoration::FrameElement,
+    Cursor = ColorElement<crate::cursor::CursorElement>,
+    Surface = ColorElement<WaylandSurfaceRenderElement<GlesRenderer>>,
+}
+
+/// Where elements are drawn: an output's area, scale, and blending space.
+#[derive(Clone, Copy)]
+struct Target {
+    geo: Rectangle<i32, Logical>,
+    scale: f64,
+    blending: Description,
+}
+
+/// Client surface elements with their surfaces' descriptions (by element
+/// Id; `color::tree_descriptions`), drawn into `blending`.
+fn surfaces(
+    renderer: &mut GlesRenderer,
+    elements: impl IntoIterator<Item = WaylandSurfaceRenderElement<GlesRenderer>>,
+    descriptions: &[(smithay::backend::renderer::element::Id, Description)],
+    blending: Description,
+) -> Vec<OutputRenderElement> {
+    elements
+        .into_iter()
+        .map(|e| {
+            let description = descriptions
+                .iter()
+                .find(|(id, _)| id == smithay::backend::renderer::element::Element::id(&e))
+                .map(|(_, d)| *d)
+                .unwrap_or(Description::SRGB);
+            OutputRenderElement::Surface(ColorElement::new(renderer, e, description, blending))
+        })
+        .collect()
+}
+
+/// A surface tree's elements (cursor, drag icon, candidates).
+fn surface_tree(
+    renderer: &mut GlesRenderer,
+    surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+    at: Point<i32, smithay::utils::Physical>,
+    scale: f64,
+    kind: Kind,
+    blending: Description,
+) -> Vec<OutputRenderElement> {
+    let elements = render_elements_from_surface_tree(renderer, surface, at, scale, 1.0, kind);
+    let descriptions = color::tree_descriptions([surface.clone()]);
+    surfaces(renderer, elements, &descriptions, blending)
 }
 
 impl Reika {
@@ -57,9 +104,15 @@ impl Reika {
     }
 }
 
-/// Background behind every window until the shell draws a wallpaper.
-pub fn clear_color(state: &Reika) -> [f32; 4] {
-    state.theme.color("surface-000").premultiplied()
+/// Background behind every window until the shell draws a wallpaper: the
+/// theme's sRGB color in the output's blending space (on the CPU).
+pub fn clear_color(state: &Reika, output: &Output) -> [f32; 4] {
+    let blending = color::output_color(output).blending;
+    color::convert_premultiplied(
+        &Description::SRGB,
+        &blending,
+        state.theme.color("surface-000").premultiplied(),
+    )
 }
 
 /// Everything on an output, front to back: drag icon, cursor, windows.
@@ -73,6 +126,7 @@ pub fn output_elements(
         return elements;
     };
     let scale = output.current_scale().fractional_scale();
+    let blending = color::output_color(output).blending;
 
     let pointer = state.seat.get_pointer().expect("pointer").current_location();
     // The drag icon follows the dragging finger, or the pointer.
@@ -84,11 +138,14 @@ pub fn output_elements(
         && output_geo.to_f64().contains(drag)
     {
         let loc = (drag - output_geo.loc.to_f64()).to_physical(scale).to_i32_round();
-        elements.extend(
-            render_elements_from_surface_tree(renderer, icon, loc, scale, 1.0, Kind::Unspecified)
-                .into_iter()
-                .map(OutputRenderElement::Surface),
-        );
+        elements.extend(surface_tree(
+            renderer,
+            icon,
+            loc,
+            scale,
+            Kind::Unspecified,
+            blending,
+        ));
     }
     if output_geo.to_f64().contains(pointer) {
         let local = pointer - output_geo.loc.to_f64();
@@ -96,15 +153,20 @@ pub fn output_elements(
             CursorImageStatus::Surface(surface) => {
                 let hotspot = cursor_hotspot(&surface);
                 let loc = (local - hotspot.to_f64()).to_physical(scale).to_i32_round();
-                elements.extend(
-                    render_elements_from_surface_tree(renderer, &surface, loc, scale, 1.0, Kind::Cursor)
-                        .into_iter()
-                        .map(OutputRenderElement::Surface),
-                );
+                elements.extend(surface_tree(
+                    renderer,
+                    &surface,
+                    loc,
+                    scale,
+                    Kind::Cursor,
+                    blending,
+                ));
             }
             CursorImageStatus::Named(icon) => {
                 let at = local.to_physical(scale);
                 if let Some(element) = state.cursors.borrow_mut().element(renderer, icon, at, scale) {
+                    // Cursor themes are sRGB.
+                    let element = ColorElement::new(renderer, element, Description::SRGB, blending);
                     elements.push(OutputRenderElement::Cursor(element));
                 }
             }
@@ -118,18 +180,14 @@ pub fn output_elements(
         && output_geo.contains(loc)
     {
         let at = (loc - output_geo.loc).to_physical_precise_round(scale);
-        elements.extend(
-            render_elements_from_surface_tree(
-                renderer,
-                popup.wl_surface(),
-                at,
-                scale,
-                1.0,
-                Kind::Unspecified,
-            )
-            .into_iter()
-            .map(OutputRenderElement::Surface),
-        );
+        elements.extend(surface_tree(
+            renderer,
+            popup.wl_surface(),
+            at,
+            scale,
+            Kind::Unspecified,
+            blending,
+        ));
     }
 
     // Layers and windows in the stacking order (`shell::stack`).
@@ -143,13 +201,11 @@ pub fn output_elements(
                         continue;
                     };
                     let loc = geo.loc.to_physical_precise_round(scale);
-                    elements.extend(
-                        AsRenderElements::<GlesRenderer>::render_elements::<
-                            WaylandSurfaceRenderElement<GlesRenderer>,
-                        >(surface, renderer, loc, Scale::from(scale), 1.0)
-                        .into_iter()
-                        .map(OutputRenderElement::Surface),
-                    );
+                    let rendered = AsRenderElements::<GlesRenderer>::render_elements::<
+                        WaylandSurfaceRenderElement<GlesRenderer>,
+                    >(surface, renderer, loc, Scale::from(scale), 1.0);
+                    let descriptions = color::tree_descriptions(with_popups(surface.wl_surface()));
+                    elements.extend(surfaces(renderer, rendered, &descriptions, blending));
                 }
             }
         }
@@ -168,6 +224,11 @@ fn window_elements(
     scale: f64,
 ) -> Vec<OutputRenderElement> {
     let mut out = Vec::new();
+    let target = Target {
+        geo: output_geo,
+        scale,
+        blending: color::output_color(output).blending,
+    };
     let slide = state
         .slide
         .as_ref()
@@ -189,18 +250,18 @@ fn window_elements(
         if state.moving.as_ref() != Some(window)
             && let Some(rect) = preview.take()
         {
-            push_preview(state, renderer, &mut out, rect, output_geo, scale);
+            push_preview(state, renderer, &mut out, rect, target);
         }
         if let Some(loc) = state.space.element_location(window) {
-            push_window(renderer, &mut out, window, loc, output_geo, scale, shift_in);
+            push_window(renderer, &mut out, window, loc, target, shift_in);
         }
     }
     if let Some(rect) = preview {
-        push_preview(state, renderer, &mut out, rect, output_geo, scale);
+        push_preview(state, renderer, &mut out, rect, target);
     }
     if let Some((s, _)) = slide {
         for (window, loc) in s.outgoing.iter().rev() {
-            push_window(renderer, &mut out, window, *loc, output_geo, scale, shift_out);
+            push_window(renderer, &mut out, window, *loc, target, shift_out);
         }
     }
     out
@@ -212,10 +273,14 @@ fn push_window(
     out: &mut Vec<OutputRenderElement>,
     window: &ReikaWindow,
     loc: Point<i32, Logical>,
-    output_geo: Rectangle<i32, Logical>,
-    scale: f64,
+    target: Target,
     shift: f64,
 ) {
+    let Target {
+        geo: output_geo,
+        scale,
+        blending,
+    } = target;
     // The element's own origin (its geometry starts inside the shadow margin).
     let origin = loc - SpaceElement::geometry(window).loc;
     let mut bbox = SpaceElement::bbox(window);
@@ -226,17 +291,37 @@ fn push_window(
     let at = ((origin - output_geo.loc).to_f64() + Point::from((shift, 0.0)))
         .to_physical(scale)
         .to_i32_round();
-    out.extend(
-        AsRenderElements::<GlesRenderer>::render_elements::<WindowRenderElement>(
-            window,
-            renderer,
-            at,
-            Scale::from(scale),
-            1.0,
-        )
-        .into_iter()
-        .map(OutputRenderElement::Window),
+    let rendered = AsRenderElements::<GlesRenderer>::render_elements::<WindowRenderElement>(
+        window,
+        renderer,
+        at,
+        Scale::from(scale),
+        1.0,
     );
+    let descriptions = window
+        .wl_surface()
+        .map(|s| color::tree_descriptions(with_popups(&s)))
+        .unwrap_or_default();
+    for element in rendered {
+        match element {
+            WindowRenderElement::Surface(e) => {
+                out.extend(surfaces(renderer, [e], &descriptions, blending));
+            }
+            WindowRenderElement::Frame(mut f) => {
+                f.convert_to(renderer, blending);
+                out.push(OutputRenderElement::Frame(f));
+            }
+        }
+    }
+}
+
+/// A surface and its popups (popups are drawn with their parent).
+fn with_popups(
+    root: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+) -> Vec<smithay::reexports::wayland_server::protocol::wl_surface::WlSurface> {
+    std::iter::once(root.clone())
+        .chain(smithay::desktop::PopupManager::popups_for_surface(root).map(|(p, _)| p.wl_surface().clone()))
+        .collect()
 }
 
 fn push_preview(
@@ -244,9 +329,13 @@ fn push_preview(
     renderer: &mut GlesRenderer,
     out: &mut Vec<OutputRenderElement>,
     rect: Rectangle<i32, Logical>,
-    output_geo: Rectangle<i32, Logical>,
-    scale: f64,
+    target: Target,
 ) {
+    let Target {
+        geo: output_geo,
+        scale,
+        blending,
+    } = target;
     let physical = Rectangle::new(
         (rect.loc - output_geo.loc).to_physical_precise_round(scale),
         rect.size.to_physical_precise_round(scale),
@@ -254,7 +343,10 @@ fn push_preview(
     let style = crate::decoration::FrameStyle::from_theme(&state.theme);
     let mut cache = state.preview_cache.borrow_mut();
     match crate::decoration::preview_element(renderer, &style, &mut cache, physical, scale) {
-        Ok(element) => out.push(OutputRenderElement::Window(WindowRenderElement::Frame(element))),
+        Ok(mut element) => {
+            element.convert_to(renderer, blending);
+            out.push(OutputRenderElement::Frame(element));
+        }
         Err(e) => tracing::warn!("snap preview: {e:?}"),
     }
 }

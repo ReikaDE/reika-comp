@@ -197,6 +197,16 @@ fn leave_in_sdr(fd: &DrmDeviceFd, connectors: &[connector::Handle]) {
 }
 
 impl KmsBackend {
+    /// Forgets what an output's buffers hold, so its next frame is drawn whole.
+    pub fn redraw_whole(&mut self, output: &smithay::output::Output) {
+        let Some(device) = &mut self.device else { return };
+        for surface in device.surfaces.values_mut() {
+            if &surface.output == output {
+                surface.drm_output.reset_buffers();
+            }
+        }
+    }
+
     /// Marks every output for a new frame and starts the ones that are idle.
     pub fn schedule_redraw(&mut self, handle: &smithay::reexports::calloop::LoopHandle<'static, Reika>) {
         let Some(device) = &mut self.device else { return };
@@ -913,11 +923,11 @@ fn render_surface(state: &mut Reika, crtc: crtc::Handle) {
 }
 
 fn render_one(state: &mut Reika, b: &mut KmsBackend, crtc: crtc::Handle) {
-    let clear = render::clear_color(state);
     let Some(device) = b.device.as_mut() else { return };
     let Some(surface) = device.surfaces.get_mut(&crtc) else {
         return;
     };
+    let clear = render::clear_color(state, &surface.output);
     if surface.pending || !surface.dirty {
         return;
     }

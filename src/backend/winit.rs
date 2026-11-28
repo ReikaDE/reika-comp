@@ -178,7 +178,7 @@ fn redraw(state: &mut Reika) {
 
     let size = b.graphics.window_size();
     let elements = render::output_elements(state, b.graphics.renderer(), &b.output);
-    let clear = render::clear_color(state);
+    let clear = render::clear_color(state, &b.output);
     let result = match b.graphics.bind() {
         // The winit surface cannot report its buffer age before binding
         // (EGL_BAD_SURFACE), so the nested backend redraws whole frames.

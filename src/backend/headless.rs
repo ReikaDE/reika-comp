@@ -121,6 +121,15 @@ impl Snapshot {
 }
 
 impl HeadlessBackend {
+    /// The next frame of an output is drawn whole.
+    pub fn redraw_whole(&mut self, output: &Output) {
+        for o in &mut self.outputs {
+            if &o.output == output {
+                o.rendered = false;
+            }
+        }
+    }
+
     pub fn renderer(&mut self) -> &mut GlesRenderer {
         &mut self.renderer
     }
@@ -306,8 +315,8 @@ pub fn render(state: &mut Reika) {
     let Backend::Headless(mut b) = std::mem::replace(&mut state.backend, Backend::None) else {
         return;
     };
-    let clear = render::clear_color(state);
     for o in &mut b.outputs {
+        let clear = render::clear_color(state, &o.output);
         let elements = render::output_elements(state, &mut b.renderer, &o.output);
         let age = if o.rendered { 1 } else { 0 };
         let result = b

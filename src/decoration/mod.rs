@@ -20,8 +20,8 @@ use smithay::{
             Color32F, ImportMem,
             element::{Element, Id, Kind, RenderElement, UnderlyingStorage},
             gles::{
-                GlesError, GlesFrame, GlesPixelProgram, GlesRenderer, GlesTexture, Uniform, UniformName,
-                UniformType,
+                GlesError, GlesFrame, GlesPixelProgram, GlesRenderer, GlesTexProgram, GlesTexture, Uniform,
+                UniformName, UniformType,
             },
             utils::CommitCounter,
         },
@@ -30,6 +30,7 @@ use smithay::{
 };
 
 use crate::{
+    color::{Description, element::Conversion},
     shell::FramePart,
     theme::{Color, Theme},
 };
@@ -72,7 +73,6 @@ pub struct FrameStyle {
     shadow: [f32; 4],
     shadow_offset: [f32; 2],
     shadow_sigma: f32,
-    backdrop: [f32; 4],
     ink: [f32; 4],
     ink_muted: [f32; 4],
     on_neon: [f32; 4],
@@ -105,7 +105,6 @@ impl FrameStyle {
             shadow: straight(theme.color("shade")),
             shadow_offset: [e.x as f32, e.y as f32],
             shadow_sigma: e.sigma as f32,
-            backdrop: straight(theme.color("surface-000")),
             ink: straight(theme.color("ink")),
             ink_muted: straight(theme.color("ink-muted")),
             on_neon: straight(theme.color("on-neon")),
@@ -169,28 +168,27 @@ fn program(renderer: &mut GlesRenderer) -> Result<GlesPixelProgram, GlesError> {
     }
     use UniformType::*;
     let u = UniformName::new;
+    let mut uniforms = vec![
+        u("u_rect", _4f),
+        u("u_chamfer", _1f),
+        u("u_border", _1f),
+        u("u_title_bottom", _1f),
+        u("u_line", _1f),
+        u("u_outline", _4f),
+        u("u_title", _4f),
+        u("u_client", _4f),
+        u("u_line_color", _4f),
+        u("u_glow", _4f),
+        u("u_glow_sigma", _1f),
+        u("u_glow_outside", _1f),
+        u("u_shadow", _4f),
+        u("u_shadow_offset", _2f),
+        u("u_shadow_sigma", _1f),
+    ];
+    uniforms.extend(crate::color::element::stage_uniforms());
     let program = renderer.compile_custom_pixel_shader(
-        include_str!("frame.frag"),
-        &[
-            u("u_rect", _4f),
-            u("u_chamfer", _1f),
-            u("u_border", _1f),
-            u("u_title_bottom", _1f),
-            u("u_line", _1f),
-            u("u_outline", _4f),
-            u("u_title", _4f),
-            u("u_client", _4f),
-            u("u_line_color", _4f),
-            u("u_glow", _4f),
-            u("u_glow_sigma", _1f),
-            u("u_glow_outside", _1f),
-            u("u_shadow", _4f),
-            u("u_shadow_offset", _2f),
-            u("u_shadow_sigma", _1f),
-            u("u_encode", _1f),
-            u("u_sdr_white", _1f),
-            u("u_backdrop", _4f),
-        ],
+        crate::color::element::with_stages(include_str!("frame.frag")),
+        &uniforms,
     )?;
     renderer
         .egl_context()
@@ -207,6 +205,10 @@ pub struct FrameElement {
     geometry: Rectangle<i32, Physical>,
     program: GlesPixelProgram,
     uniforms: Vec<Uniform<'static>>,
+    /// The theme's sRGB to the output's blending space: the shader's
+    /// stages, the title textures' shader, and the hover fill on the CPU.
+    conversion: Conversion,
+    texture_program: Option<GlesTexProgram>,
     /// Relative to `geometry`'s origin.
     textures: Vec<(GlesTexture, Rectangle<i32, Physical>)>,
     hover: Option<(Rectangle<i32, Physical>, [f32; 4])>,
@@ -291,10 +293,6 @@ pub fn frame_element(
             [style.shadow_offset[0] * sf, style.shadow_offset[1] * sf],
         ),
         Uniform::new("u_shadow_sigma", style.shadow_sigma * sf),
-        // sRGB output until the color pipeline (Phase 1 M6) chooses per output.
-        Uniform::new("u_encode", 0.0f32),
-        Uniform::new("u_sdr_white", 203.0f32),
-        Uniform::new("u_backdrop", style.backdrop),
     ];
     let offset = |r: Rectangle<i32, Physical>| Rectangle::new((r.loc.x + m, r.loc.y + m).into(), r.size);
     Ok(FrameElement {
@@ -303,6 +301,8 @@ pub fn frame_element(
         geometry,
         program,
         uniforms,
+        conversion: Conversion::new(Description::SRGB, Description::SRGB),
+        texture_program: None,
         textures: cache
             .textures
             .iter()
@@ -378,9 +378,6 @@ pub fn preview_element(
         Uniform::new("u_shadow", [0.0f32; 4]),
         Uniform::new("u_shadow_offset", [0.0f32; 2]),
         Uniform::new("u_shadow_sigma", 1.0f32),
-        Uniform::new("u_encode", 0.0f32),
-        Uniform::new("u_sdr_white", 203.0f32),
-        Uniform::new("u_backdrop", style.backdrop),
     ];
     Ok(FrameElement {
         id: cache.id.clone(),
@@ -388,6 +385,8 @@ pub fn preview_element(
         geometry,
         program,
         uniforms,
+        conversion: Conversion::new(Description::SRGB, Description::SRGB),
+        texture_program: None,
         textures: Vec::new(),
         hover: None,
     })
@@ -493,6 +492,24 @@ fn titlebar(
     Ok((out, hover))
 }
 
+impl FrameElement {
+    /// Draws into an output's blending space (sRGB, the theme's, until set).
+    pub fn convert_to(&mut self, renderer: &mut GlesRenderer, blending: Description) {
+        self.conversion = Conversion::new(Description::SRGB, blending);
+        self.texture_program = if self.conversion.is_identity() {
+            None
+        } else {
+            crate::color::element::texture_program(renderer)
+                .inspect_err(|e| tracing::warn!("color conversion shader: {e:?}"))
+                .ok()
+        };
+    }
+
+    pub fn conversion(&self) -> &Conversion {
+        &self.conversion
+    }
+}
+
 impl Element for FrameElement {
     fn id(&self) -> &Id {
         &self.id
@@ -538,6 +555,8 @@ impl RenderElement<GlesRenderer> for FrameElement {
         _opaque_regions: &[Rectangle<i32, Physical>],
         _cache: Option<&UserDataMap>,
     ) -> Result<(), GlesError> {
+        let mut uniforms = self.uniforms.clone();
+        uniforms.extend(self.conversion.uniforms());
         frame.render_pixel_shader_to(
             &self.program,
             src,
@@ -545,7 +564,7 @@ impl RenderElement<GlesRenderer> for FrameElement {
             (dst.size.w, dst.size.h).into(),
             Some(damage),
             1.0,
-            &self.uniforms,
+            &uniforms,
         )?;
         let absolute = |r: Rectangle<i32, Physical>| {
             Rectangle::new((dst.loc.x + r.loc.x, dst.loc.y + r.loc.y).into(), r.size)
@@ -553,6 +572,7 @@ impl RenderElement<GlesRenderer> for FrameElement {
         if let Some((rect, color)) = self.hover {
             let local = clip(damage, rect);
             if !local.is_empty() {
+                let color = self.conversion.fill(color);
                 let c = Color32F::new(
                     color[0] * color[3],
                     color[1] * color[3],
@@ -568,6 +588,11 @@ impl RenderElement<GlesRenderer> for FrameElement {
                 continue;
             }
             let src = Rectangle::from_size((rect.size.w as f64, rect.size.h as f64).into());
+            let uniforms = if self.texture_program.is_some() {
+                self.conversion.uniforms()
+            } else {
+                Vec::new()
+            };
             frame.render_texture_from_to(
                 texture,
                 src,
@@ -576,8 +601,8 @@ impl RenderElement<GlesRenderer> for FrameElement {
                 &[],
                 Transform::Normal,
                 1.0,
-                None,
-                &[],
+                self.texture_program.as_ref(),
+                &uniforms,
             )?;
         }
         Ok(())

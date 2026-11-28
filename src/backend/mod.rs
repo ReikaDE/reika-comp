@@ -58,6 +58,15 @@ impl Backend {
         }
     }
 
+    /// The next frame of an output is drawn whole (winit always draws whole frames).
+    pub fn redraw_whole(&mut self, output: &smithay::output::Output) {
+        match self {
+            Backend::Kms(b) => b.redraw_whole(output),
+            Backend::Headless(b) => b.redraw_whole(output),
+            Backend::Winit(_) | Backend::None => {}
+        }
+    }
+
     /// Ctrl+Alt+F*n*: only on the console.
     pub fn change_vt(&mut self, vt: i32) {
         if let Backend::Kms(b) = self {

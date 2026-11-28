@@ -35,13 +35,9 @@ uniform vec4 u_shadow;      // shade
 uniform vec2 u_shadow_offset;
 uniform float u_shadow_sigma;
 
-// Output encoding stage: 0 = sRGB (blend space is gamma-encoded sRGB, as on
-// SDR outputs and in the browser), 1 = PQ BT.2020 with SDR white at
-// u_sdr_white nits (the shader then also composites over u_backdrop so the
-// result is opaque and can be encoded once).
-uniform float u_encode;
-uniform float u_sdr_white;
-uniform vec4 u_backdrop;
+// Color stages (src/color/stages.glsl): theme colors are sRGB; the result
+// is converted to the output's blending space (the identity on SDR).
+//_COLOR_STAGES_
 
 // Signed distance to a rectangle [a, b] with its top-right corner cut by c.
 float sd_chamfer_rect(vec2 p, vec2 a, vec2 b, float c) {
@@ -72,24 +68,6 @@ float blurred(float d, float sigma) {
 vec4 over(vec4 top, vec4 under) { return top + under * (1.0 - top.a); } // premultiplied
 vec4 premul(vec4 c, float a) { return vec4(c.rgb * c.a * a, c.a * a); }
 
-// --- color stages --------------------------------------------------------
-vec3 srgb_decode(vec3 c) {
-    vec3 lo = c / 12.92;
-    vec3 hi = pow((c + 0.055) / 1.055, vec3(2.4));
-    return mix(lo, hi, step(vec3(0.04045), c));
-}
-vec3 bt709_to_bt2020(vec3 c) {
-    return mat3(0.6274, 0.0691, 0.0164,
-                0.3293, 0.9195, 0.0880,
-                0.0433, 0.0114, 0.8956) * c;
-}
-vec3 pq_encode(vec3 nits) {
-    vec3 y = clamp(nits / 10000.0, 0.0, 1.0);
-    float m1 = 0.1593017578125, m2 = 78.84375, c1 = 0.8359375, c2 = 18.8515625, c3 = 18.6875;
-    vec3 ym = pow(y, vec3(m1));
-    return pow((c1 + c2 * ym) / (1.0 + c3 * ym), vec3(m2));
-}
-
 void main() {
     vec2 p = v_coords * size;
     vec2 a = u_rect.xy;
@@ -117,14 +95,7 @@ void main() {
     vec4 shape = inner + ring;            // disjoint coverage, so a sum
     col = over(shape, col);
 
-    if (u_encode > 0.5) {
-        vec4 o = over(col, vec4(u_backdrop.rgb, 1.0));
-        vec3 nits = srgb_decode(o.rgb) * u_sdr_white;
-        gl_FragColor = vec4(pq_encode(bt709_to_bt2020(nits)), 1.0);
-        return;
-    }
-
-    gl_FragColor = col * alpha;
+    gl_FragColor = cs_convert(col) * alpha;
 #if defined(DEBUG_FLAGS)
     if (tint == 1.0) gl_FragColor = vec4(0.0, 0.2, 0.0, 0.2) + gl_FragColor * 0.8;
 #endif
