@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Output settings (`[[outputs]]`): which monitors are used, at what mode,
-//! scale, and position, and with what VRR policy. Resolved here without the
+//! scale, and position, with what VRR policy, color mode, and bit depth. Resolved here without the
 //! hardware, so the rules can be tested; the backends apply the result.
 //!
 //! An entry matches a monitor by connector name (`DP-1`), `make model`, or
@@ -28,6 +28,8 @@ pub struct OutputRule {
     pub scale: Option<f64>,
     pub position: Option<[i32; 2]>,
     pub vrr: Option<Vrr>,
+    pub color_mode: Option<crate::color::Mode>,
+    pub bit_depth: Option<u8>,
 }
 
 /// Variable refresh rate policy.
@@ -79,7 +81,13 @@ pub struct Resolved {
     /// Explicit position, if set.
     pub position: Option<Point<i32, Logical>>,
     pub vrr: Vrr,
+    pub color_mode: crate::color::Mode,
+    /// Bits per channel wanted for scanout: 8 or 10.
+    pub bit_depth: u8,
 }
+
+/// Bit depths an output can be set to.
+pub const BIT_DEPTHS: [u8; 2] = [8, 10];
 
 /// Applies every matching rule to every monitor, in order.
 pub fn resolve(monitors: &[Monitor], rules: &[OutputRule]) -> Vec<Resolved> {
@@ -91,6 +99,8 @@ pub fn resolve(monitors: &[Monitor], rules: &[OutputRule]) -> Vec<Resolved> {
             let mut scale = None;
             let mut position = None;
             let mut vrr = None;
+            let mut color_mode = None;
+            let mut bit_depth = None;
             for rule in rules
                 .iter()
                 .filter(|r| m.matches(&r.matches) && in_setup(monitors, r.setup.as_deref()))
@@ -100,7 +110,21 @@ pub fn resolve(monitors: &[Monitor], rules: &[OutputRule]) -> Vec<Resolved> {
                 scale = rule.scale.or(scale);
                 position = rule.position.or(position);
                 vrr = rule.vrr.or(vrr);
+                color_mode = rule.color_mode.or(color_mode);
+                bit_depth = rule.bit_depth.or(bit_depth);
             }
+            let bit_depth = match bit_depth {
+                Some(b) if BIT_DEPTHS.contains(&b) => b,
+                Some(b) => {
+                    tracing::warn!(
+                        output = m.connector,
+                        bit_depth = b,
+                        "settings: bit depth is 8 or 10; using 8"
+                    );
+                    8
+                }
+                None => 8,
+            };
             let chosen = mode.and_then(|text| match find_mode(&m.modes, &text) {
                 Ok(index) => Some(index),
                 Err(e) => {
@@ -131,6 +155,8 @@ pub fn resolve(monitors: &[Monitor], rules: &[OutputRule]) -> Vec<Resolved> {
                 scale,
                 position: position.map(|[x, y]| (x, y).into()),
                 vrr: vrr.unwrap_or_default(),
+                color_mode: color_mode.unwrap_or_default(),
+                bit_depth,
             }
         })
         .collect()
@@ -291,6 +317,10 @@ mod tests {
         let m = desk();
         let r = resolve(&m, &[]);
         assert!(r.iter().all(|r| r.enabled && r.scale == 1.0 && r.vrr == Vrr::Off));
+        assert!(
+            r.iter()
+                .all(|r| r.color_mode == crate::color::Mode::Sdr && r.bit_depth == 8)
+        );
         assert_eq!(r[0].mode, Some(1), "preferred size at its highest refresh");
         // DP-1 left of DP-2, whatever order the kernel lists them in.
         let p = layout(&m, &r);
@@ -365,5 +395,25 @@ enabled = false
         // Scales are kept to the protocol's 1/120 steps.
         let r = resolve(&m, &rules("[[outputs]]\nmatch = \"*\"\nscale = 1.3333\n"));
         assert_eq!(r[0].scale, 160.0 / 120.0);
+        let r = resolve(&m, &rules("[[outputs]]\nmatch = \"*\"\nbit-depth = 12\n"));
+        assert_eq!(r[0].bit_depth, 8, "only 8 or 10");
+    }
+
+    #[test]
+    fn color_mode_and_bit_depth() {
+        let m = desk();
+        let r = resolve(
+            &m,
+            &rules("[[outputs]]\nmatch = \"DP-1\"\ncolor-mode = \"sdr\"\nbit-depth = 10\n"),
+        );
+        assert_eq!((r[0].bit_depth, r[1].bit_depth), (8, 10));
+        assert_eq!(r[1].color_mode, crate::color::Mode::Sdr);
+        // HDR is not a mode yet.
+        #[derive(Deserialize)]
+        #[allow(dead_code)]
+        struct File {
+            outputs: Vec<OutputRule>,
+        }
+        assert!(toml::from_str::<File>("[[outputs]]\ncolor-mode = \"hdr\"\n").is_err());
     }
 }

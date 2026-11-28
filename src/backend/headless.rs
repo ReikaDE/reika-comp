@@ -27,7 +27,7 @@ use smithay::{
 };
 
 use super::Backend;
-use crate::{render, state::Reika};
+use crate::{color, render, state::Reika};
 
 /// A virtual output: `WIDTHxHEIGHT[@HZ][*SCALE][+X,Y]`, for example `1920x1080@60*1.5`.
 #[derive(Debug, Clone, PartialEq)]
@@ -162,6 +162,33 @@ impl HeadlessBackend {
     }
 }
 
+impl HeadlessBackend {
+    /// Red, green, and blue of one pixel at 10 bits (0 to 1023), read back
+    /// from the output's target: an 8-bit target's values scaled up.
+    pub fn pixel_10(&mut self, name: &str, x: i32, y: i32) -> Option<[u16; 3]> {
+        let o = self.outputs.iter_mut().find(|o| o.output.name() == name)?;
+        use smithay::backend::renderer::Texture;
+        let ten = o.target.format() == Some(Fourcc::Abgr2101010);
+        let format = if ten {
+            Fourcc::Abgr2101010
+        } else {
+            Fourcc::Abgr8888
+        };
+        let target = self.renderer.bind(&mut o.target).ok()?;
+        let at = Rectangle::new((x, y).into(), (1, 1).into());
+        let mapping = self.renderer.copy_framebuffer(&target, at, format).ok()?;
+        drop(target);
+        let data = self.renderer.map_texture(&mapping).ok()?;
+        let px = u32::from_le_bytes(data.get(..4)?.try_into().ok()?);
+        Some(if ten {
+            [px & 0x3ff, (px >> 10) & 0x3ff, (px >> 20) & 0x3ff].map(|v| v as u16)
+        } else {
+            [px & 0xff, (px >> 8) & 0xff, (px >> 16) & 0xff]
+                .map(|v| (v as f32 * 1023.0 / 255.0).round() as u16)
+        })
+    }
+}
+
 /// A GLES renderer on an EGL device without any window system.
 fn renderer() -> Result<GlesRenderer, Box<dyn std::error::Error>> {
     let devices: Vec<EGLDevice> = EGLDevice::enumerate()?.collect();
@@ -277,6 +304,10 @@ pub fn reconfigure(state: &mut Reika) {
             r.position = specs[i].position;
         }
     }
+    // Bit depth: the target is made again at the new format.
+    for (output, r) in outputs.iter().zip(&resolved) {
+        set_bit_depth(state, output, r.bit_depth);
+    }
     let positions = layout(&monitors, &resolved);
     let mut placed = Vec::new();
     for (i, output) in outputs.iter().enumerate() {
@@ -290,6 +321,39 @@ pub fn reconfigure(state: &mut Reika) {
         }
     }
     state.place_outputs(&placed);
+}
+
+/// Draws an output into an 8-bit or 10-bit target.
+fn set_bit_depth(state: &mut Reika, output: &Output, bits: u8) {
+    if color::output_color(output).bit_depth == bits {
+        return;
+    }
+    let Backend::Headless(b) = &mut state.backend else {
+        return;
+    };
+    let Some(o) = b.outputs.iter_mut().find(|o| &o.output == output) else {
+        return;
+    };
+    let format = if bits == 10 {
+        Fourcc::Abgr2101010
+    } else {
+        Fourcc::Abgr8888
+    };
+    match b.renderer.create_buffer(format, o.size.into()) {
+        Ok(target) => {
+            o.target = target;
+            o.rendered = false;
+        }
+        Err(e) => {
+            tracing::warn!(output = output.name(), "{bits}-bit target: {e:?}");
+            return;
+        }
+    }
+    let color = color::OutputColor {
+        bit_depth: bits,
+        ..color::output_color(output)
+    };
+    state.set_output_color(output, color);
 }
 
 /// Takes an output away, as unplugging a monitor does (tests).

@@ -25,6 +25,13 @@
 //!   back whatever the previous program left, HDR signaling included (KWin
 //!   leaves its HDR state to the text console); so afterwards every monitor
 //!   is set to SDR again, which a text console always is (first console run).
+//! - **Bit depth:** outputs scan out 8 bits per channel, or 10 when
+//!   `[[outputs]] bit-depth = 10` asks. `max bpc` is set to the same, every
+//!   time, so a higher one an earlier session left does not stay. The
+//!   kernel picks the link's depth up to `max bpc`, with DSC or fewer bits
+//!   where the link is too slow (2560x1440 at 360 Hz at 10 bits needs DSC
+//!   on DisplayPort 1.4); when the 10-bit test commit fails, the output
+//!   stays at 8 bits at the same mode.
 //! - `REIKA_DRM_NO_CURSOR_PLANE=1` draws the cursor into the frame instead
 //!   of on the hardware cursor plane (diagnosis).
 
@@ -77,8 +84,10 @@ use crate::{
     state::Reika,
 };
 
-/// 8-bit scanout until the color pipeline (M6).
+/// 8-bit scanout formats, in the order tried: every output starts with one.
 const FORMATS: &[Fourcc] = &[Fourcc::Abgr8888, Fourcc::Argb8888];
+/// 10-bit scanout formats, in the order tried.
+const FORMATS_10: &[Fourcc] = &[Fourcc::Abgr2101010, Fourcc::Argb2101010];
 
 type Manager =
     DrmOutputManager<GbmAllocator<DrmDeviceFd>, GbmFramebufferExporter<DrmDeviceFd>, (), DrmDeviceFd>;
@@ -107,6 +116,8 @@ struct Surface {
     vrr: Vrr,
     vrr_on: bool,
     vrr_capable: bool,
+    /// The bit depth the settings asked for last (0: not set yet).
+    bit_depth_wanted: u8,
 }
 
 struct Device {
@@ -663,6 +674,14 @@ pub fn reconfigure(state: &mut Reika) {
         {
             surface.vrr = r.vrr;
         }
+        if let Some(bits) = set_bit_depth(state, *crtc, r.bit_depth) {
+            let color = crate::color::OutputColor {
+                mode: r.color_mode,
+                bit_depth: bits,
+                ..crate::color::output_color(&output)
+            };
+            state.set_output_color(&output, color);
+        }
         let position = positions[i].unwrap_or_default();
         tracing::info!(
             output = monitor.connector,
@@ -677,6 +696,7 @@ pub fn reconfigure(state: &mut Reika) {
             scale = r.scale,
             ?position,
             vrr = ?r.vrr,
+            bit_depth = crate::color::output_color(&output).bit_depth,
             size_mm = monitor.width_mm,
             "output"
         );
@@ -794,9 +814,89 @@ fn ensure_surface(
             vrr: Vrr::Off,
             vrr_on: false,
             vrr_capable,
+            bit_depth_wanted: 0,
         },
     );
     Some(output)
+}
+
+/// Scans an output out at the bit depth the settings ask for, or at 8 bits
+/// when 10 does not pass the test commit; `max bpc` follows. Returns the
+/// depth in use, or `None` when the wanted depth has not changed.
+fn set_bit_depth(state: &mut Reika, crtc: crtc::Handle, wanted: u8) -> Option<u8> {
+    let device = kms(state)?.device.as_mut()?;
+    let surface = device.surfaces.get_mut(&crtc)?;
+    if surface.bit_depth_wanted == wanted {
+        return None;
+    }
+    surface.bit_depth_wanted = wanted;
+    let allocator = device.manager.allocator().clone();
+    let render_formats = device.renderer.egl_context().dmabuf_render_formats().clone();
+    let drm = device.manager.device();
+    let conn = surface.connector;
+    let name = surface.output.name();
+    Some(surface.drm_output.with_compositor(|c| {
+        let mut use_depth = |bits: u8| -> bool {
+            set_max_bpc(drm, c.surface(), conn, bits);
+            if bits_of(c.format()) == bits {
+                return true;
+            }
+            let formats = if bits == 10 { FORMATS_10 } else { FORMATS };
+            formats.iter().any(|&code| {
+                let modifiers = render_formats
+                    .iter()
+                    .filter(|f| f.code == code)
+                    .map(|f| f.modifier);
+                match c.set_format(allocator.clone(), code, modifiers) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        tracing::debug!(output = name, ?code, "scanout format: {e:?}");
+                        false
+                    }
+                }
+            })
+        };
+        if wanted == 10 {
+            if use_depth(10) {
+                return 10;
+            }
+            tracing::warn!(output = name, "10-bit scanout failed its test; using 8 bits");
+        }
+        if !use_depth(8) {
+            tracing::warn!(output = name, "8-bit scanout format failed its test");
+        }
+        bits_of(c.format())
+    }))
+}
+
+fn bits_of(format: Fourcc) -> u8 {
+    use Fourcc::*;
+    match format {
+        Abgr2101010 | Argb2101010 | Xbgr2101010 | Xrgb2101010 => 10,
+        _ => 8,
+    }
+}
+
+/// Sets `max bpc`, within the connector's range, if it has the property.
+fn set_max_bpc(
+    drm: &impl smithay::reexports::drm::control::Device,
+    surface: &smithay::backend::drm::DrmSurface,
+    conn: connector::Handle,
+    bits: u8,
+) {
+    let Some((handle, _)) = property(drm, conn, "max bpc") else {
+        return;
+    };
+    let Ok(info) = drm.get_property(handle) else {
+        return;
+    };
+    let property::ValueType::UnsignedRange(min, max) = info.value_type() else {
+        return;
+    };
+    let value = u64::from(bits).clamp(min, max);
+    if let Err(e) = surface.set_connector_property(conn, "max bpc", property::Value::UnsignedRange(value)) {
+        tracing::warn!("max bpc: {e}");
+    }
 }
 
 /// Takes an output away (unplugged, turned off in the settings, or the GPU gone).

@@ -219,3 +219,114 @@ fn the_conversion_shader_matches_the_cpu_math() {
         }
     }
 }
+
+fn with_settings(text: &str) -> (Fixture, tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("comp/config.toml");
+    reika_comp::reika_config::write_atomic(&path, text).unwrap();
+    let f = Fixture::with_options(
+        &["1920x1080"],
+        reika_comp::Options {
+            config: Some(reika_comp::reika_config::Layers {
+                paths: vec![path.clone()],
+            }),
+            ..Default::default()
+        },
+    );
+    (f, dir, path)
+}
+
+fn bit_depth(f: &Fixture) -> u8 {
+    color::output_color(f.state.space.outputs().next().unwrap()).bit_depth
+}
+
+/// Switching an output to 10 bits from the settings: its color state says
+/// so, and sRGB content looks the same (8-bit values are exact at 10 bits;
+/// blended edges within one 8-bit step).
+#[test]
+fn a_10_bit_output_shows_srgb_content_as_before() {
+    let (mut f, _dir, path) = with_settings("");
+    let mut c = f.client();
+    mapped(&mut f, &mut c);
+    assert_eq!(bit_depth(&f), 8, "8 bits by default");
+    let shot = |f: &mut Fixture| {
+        f.state.needs_redraw = true;
+        f.render();
+        f.state
+            .backend
+            .headless()
+            .unwrap()
+            .snapshot("HEADLESS-1")
+            .unwrap()
+    };
+    let before = shot(&mut f);
+
+    reika_comp::reika_config::write_atomic(&path, "[[outputs]]\nmatch = \"*\"\nbit-depth = 10\n").unwrap();
+    assert!(f.pump_until(std::time::Duration::from_secs(5), |s| {
+        color::output_color(s.space.outputs().next().unwrap()).bit_depth == 10
+    }));
+    let after = shot(&mut f);
+    for (a, b) in before.pixels.iter().zip(&after.pixels) {
+        let worst = (0..4)
+            .map(|i| ((a >> (8 * i)) & 0xff).abs_diff((b >> (8 * i)) & 0xff))
+            .max()
+            .unwrap();
+        assert!(worst <= 1, "{a:08x} became {b:08x}");
+    }
+    // Flat colors exactly: the client's and the background.
+    assert_eq!(before.pixel(960, 540), BLUE, "the client is there");
+    for (x, y) in [(960, 540), (5, 1075)] {
+        assert_eq!(before.pixel(x, y), after.pixel(x, y), "at {x},{y}");
+    }
+}
+
+/// At 10 bits the output keeps what 8 bits would round away: a client's
+/// gray drawn into PQ is within one 10-bit code value of the CPU math, where
+/// an 8-bit target is two or more off (the gray is chosen so).
+#[test]
+fn a_10_bit_output_keeps_10_bits() {
+    let (mut f, _dir, _path) = with_settings("[[outputs]]\nmatch = \"*\"\nbit-depth = 10\n");
+    assert_eq!(bit_depth(&f), 10);
+    let to_pq = |v: u32| {
+        let c = v as f32 / 255.0;
+        color::convert_rgb(&Description::SRGB, &Description::BT2100_PQ, [c, c, c])[0]
+    };
+    let ten = |e: f32| (e * 1023.0).round() as i32;
+    let eight = |e: f32| ((e * 255.0).round() * 1023.0 / 255.0).round() as i32;
+    let gray = (64..255u32)
+        .find(|&v| (ten(to_pq(v)) - eight(to_pq(v))).abs() >= 2)
+        .expect("a gray 8 bits rounds off");
+
+    let mut c = f.client();
+    let w = c.toplevel(true);
+    f.roundtrip(&mut c);
+    let argb = 0xff00_0000 | gray << 16 | gray << 8 | gray;
+    c.ack_and_draw(&w, Some((400, 300)), argb);
+    f.roundtrip(&mut c);
+    c.ack_and_draw(&w, Some((400, 300)), argb);
+    f.roundtrip(&mut c);
+    let output = f.state.space.outputs().next().unwrap().clone();
+    f.state.set_output_color(
+        &output,
+        OutputColor {
+            bit_depth: 10,
+            ..pq_output()
+        },
+    );
+    f.state.needs_redraw = true;
+    f.render();
+    let got = f
+        .state
+        .backend
+        .headless()
+        .unwrap()
+        .pixel_10("HEADLESS-1", 960, 540)
+        .unwrap();
+    let want = ten(to_pq(gray));
+    for (i, v) in got.iter().enumerate() {
+        assert!(
+            (i32::from(*v) - want).abs() <= 1,
+            "gray {gray} channel {i}: {got:?}, expected {want}"
+        );
+    }
+}

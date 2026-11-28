@@ -48,6 +48,9 @@ rules = []
 # mode = "2560x1440@360"   # or "2560x1440" for its highest refresh rate
 # vrr = "fullscreen"       # "off" (default), "on", or "fullscreen": only
 #                          # while a fullscreen window is on top (games)
+# color-mode = "sdr"       # the only mode for now
+# bit-depth = 10           # 8 (default) or 10 bits per channel; 8 when the
+#                          # GPU cannot show 10 at this mode
 #
 # [[outputs]]
 # match = "DP-1"

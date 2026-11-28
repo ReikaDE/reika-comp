@@ -307,9 +307,11 @@ pub fn tree_descriptions(roots: impl IntoIterator<Item = WlSurface>) -> Vec<(Id,
     out
 }
 
-/// The kinds of signal an output can carry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The kinds of signal an output can carry (`[[outputs]] color-mode`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Mode {
+    #[default]
     Sdr,
 }
 
