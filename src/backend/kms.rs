@@ -124,6 +124,8 @@ pub struct KmsBackend {
     // the display state) go before the session that holds DRM master.
     device: Option<Device>,
     libinput: Libinput,
+    /// Input devices, to apply changed settings to.
+    pub(super) input_devices: Vec<smithay::reexports::input::Device>,
     primary: DrmNode,
     active: bool,
     frame_flags: FrameFlags,
@@ -279,6 +281,7 @@ pub fn init(
     state.backend = Backend::Kms(Box::new(KmsBackend {
         device: None,
         libinput: libinput.clone(),
+        input_devices: Vec::new(),
         primary,
         active: true,
         frame_flags,
@@ -317,8 +320,20 @@ pub fn init(
     })?;
 
     handle.insert_source(LibinputInputBackend::new(libinput), |mut event, _, state| {
-        if let InputEvent::DeviceAdded { device } = &mut event {
-            configure_input_device(device);
+        match &mut event {
+            InputEvent::DeviceAdded { device } => {
+                log_input_device(device);
+                super::devices::apply(device, &state.settings);
+                if let Some(b) = kms(state) {
+                    b.input_devices.push(device.clone());
+                }
+            }
+            InputEvent::DeviceRemoved { device } => {
+                if let Some(b) = kms(state) {
+                    b.input_devices.retain(|d| d != device);
+                }
+            }
+            _ => {}
         }
         state.process_input_event(event);
     })?;
@@ -363,11 +378,7 @@ fn kms(state: &mut Reika) -> Option<&mut KmsBackend> {
     }
 }
 
-/// Tap to click on touchpads (the design's default); everything else as libinput has it.
-fn configure_input_device(device: &mut smithay::reexports::input::Device) {
-    if device.config_tap_finger_count() > 0 {
-        let _ = device.config_tap_set_enabled(true);
-    }
+fn log_input_device(device: &smithay::reexports::input::Device) {
     tracing::info!(
         name = %device.name(),
         keyboard = device.has_capability(DeviceCapability::Keyboard),
@@ -977,32 +988,4 @@ fn render_one(state: &mut Reika, b: &mut KmsBackend, crtc: crtc::Handle) {
     if state.screenshot.take().is_some() {
         tracing::warn!("screenshots are not available on the console yet");
     }
-}
-
-/// Clamps the pointer to the outputs (relative motion can leave them).
-pub fn clamp_to_outputs(
-    state: &Reika,
-    pos: smithay::utils::Point<f64, smithay::utils::Logical>,
-) -> smithay::utils::Point<f64, smithay::utils::Logical> {
-    let geos: Vec<_> = state
-        .space
-        .outputs()
-        .filter_map(|o| state.space.output_geometry(o))
-        .collect();
-    if geos.iter().any(|g| g.to_f64().contains(pos)) || geos.is_empty() {
-        return pos;
-    }
-    geos.iter()
-        .map(|g| {
-            let g = g.to_f64();
-            let x = pos.x.clamp(g.loc.x, g.loc.x + g.size.w - 1.0);
-            let y = pos.y.clamp(g.loc.y, g.loc.y + g.size.h - 1.0);
-            smithay::utils::Point::from((x, y))
-        })
-        .min_by(|a, b| {
-            let d =
-                |p: &smithay::utils::Point<f64, smithay::utils::Logical>| (p.x - pos.x).hypot(p.y - pos.y);
-            d(a).total_cmp(&d(b))
-        })
-        .unwrap_or(pos)
 }

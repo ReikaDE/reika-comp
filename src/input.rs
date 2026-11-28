@@ -5,8 +5,9 @@
 
 use smithay::{
     backend::input::{
-        AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent, InputTime,
-        KeyState, KeyboardKeyEvent, Keycode, PointerAxisEvent, PointerButtonEvent,
+        AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, GestureBeginEvent, GestureEndEvent,
+        GesturePinchUpdateEvent, GestureSwipeUpdateEvent, InputBackend, InputEvent, InputTime, KeyState,
+        KeyboardKeyEvent, Keycode, PointerAxisEvent, PointerButtonEvent,
     },
     input::{
         keyboard::{FilterResult, Keysym},
@@ -43,11 +44,8 @@ impl Reika {
             }
             InputEvent::PointerMotion { event } => {
                 // Mice and touchpads: accelerated motion, kept on the outputs.
-                let pointer = self.seat.get_pointer().expect("pointer");
-                let pos =
-                    pointer.current_location() + smithay::backend::input::PointerMotionEvent::delta(&event);
-                let pos = crate::backend::kms::clamp_to_outputs(self, pos);
-                self.pointer_motion_to(pos, Event::time(&event));
+                use smithay::backend::input::PointerMotionEvent;
+                self.pointer_motion_relative(event.delta(), event.delta_unaccel(), Event::time(&event));
             }
             InputEvent::PointerMotionAbsolute { event } => {
                 let Some(output) = self.space.outputs().next().cloned() else {
@@ -61,6 +59,21 @@ impl Reika {
                 self.pointer_button(event.button_code(), event.state(), Event::time(&event))
             }
             InputEvent::PointerAxis { event } => self.pointer_axis::<I>(&event),
+            InputEvent::GestureSwipeBegin { event } => self.swipe_begin(event.fingers(), Event::time(&event)),
+            InputEvent::GestureSwipeUpdate { event } => {
+                self.swipe_update(GestureSwipeUpdateEvent::delta(&event), Event::time(&event))
+            }
+            InputEvent::GestureSwipeEnd { event } => self.swipe_end(event.cancelled(), Event::time(&event)),
+            InputEvent::GesturePinchBegin { event } => self.pinch_begin(event.fingers(), Event::time(&event)),
+            InputEvent::GesturePinchUpdate { event } => self.pinch_update(
+                GesturePinchUpdateEvent::delta(&event),
+                event.scale(),
+                event.rotation(),
+                Event::time(&event),
+            ),
+            InputEvent::GesturePinchEnd { event } => self.pinch_end(event.cancelled(), Event::time(&event)),
+            InputEvent::GestureHoldBegin { event } => self.hold_begin(event.fingers(), Event::time(&event)),
+            InputEvent::GestureHoldEnd { event } => self.hold_end(event.cancelled(), Event::time(&event)),
             _ => {}
         }
     }
@@ -74,6 +87,17 @@ impl Reika {
                 tracing::warn!("restoring the keymap: {e:?}");
             }
         }
+        // A program that inhibits shortcuts gets every key while it has the keyboard.
+        let inhibited = {
+            use smithay::wayland::{
+                keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitorSeat, seat::WaylandFocus,
+            };
+            keyboard
+                .current_focus()
+                .and_then(|f| f.wl_surface().map(|s| s.into_owned()))
+                .and_then(|s| self.seat.keyboard_shortcuts_inhibitor_for_surface(&s))
+                .is_some_and(|i| i.is_active())
+        };
         let serial = SERIAL_COUNTER.next_serial();
         let mut held = Mods::default();
         let mut end_switch = false;
@@ -110,6 +134,10 @@ impl Reika {
                 data.suppressed_keys.push(code);
                 let vt = (raw - Keysym::XF86_Switch_VT_1.raw() + 1) as i32;
                 return FilterResult::Intercept(Some(Action::SwitchVt(vt)));
+            }
+            if inhibited {
+                data.meta_tap = false;
+                return FilterResult::Forward;
             }
             data.meta_tap = is_meta && !held.ctrl && !held.alt && !held.shift;
             match data.bindings.get(held, sym) {
@@ -265,7 +293,7 @@ impl Reika {
     }
 
     /// The client surface under a point, or the frame part of a window there.
-    pub(crate) fn pointer_target(&self, pos: Point<f64, Logical>) -> PointerTarget {
+    pub fn pointer_target(&self, pos: Point<f64, Logical>) -> PointerTarget {
         let (window, origin) = match self.hit(pos) {
             None => return (None, None),
             Some(Hit::Layer { surface, .. }) => return (surface, None),

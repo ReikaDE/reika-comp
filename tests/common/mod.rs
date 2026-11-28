@@ -43,6 +43,18 @@ use wayland_protocols::wp::cursor_shape::v1::client::{
 use wayland_protocols::wp::fractional_scale::v1::client::{
     wp_fractional_scale_manager_v1, wp_fractional_scale_v1,
 };
+use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::{
+    zwp_keyboard_shortcuts_inhibit_manager_v1, zwp_keyboard_shortcuts_inhibitor_v1,
+};
+use wayland_protocols::wp::pointer_constraints::zv1::client::{
+    zwp_confined_pointer_v1, zwp_locked_pointer_v1, zwp_pointer_constraints_v1,
+};
+use wayland_protocols::wp::pointer_gestures::zv1::client::{
+    zwp_pointer_gesture_pinch_v1, zwp_pointer_gesture_swipe_v1, zwp_pointer_gestures_v1,
+};
+use wayland_protocols::wp::relative_pointer::zv1::client::{
+    zwp_relative_pointer_manager_v1, zwp_relative_pointer_v1,
+};
 use wayland_protocols::wp::tearing_control::v1::client::{
     wp_tearing_control_manager_v1, wp_tearing_control_v1,
 };
@@ -297,6 +309,34 @@ impl Fixture {
             .keyboard_key(Keycode::new(code), state, InputTime::now());
         self.state.after_round();
     }
+
+    /// Presses and releases a key (an xkb keycode).
+    pub fn tap(&mut self, code: u32) {
+        self.key(code, KeyState::Pressed);
+        self.key(code, KeyState::Released);
+    }
+
+    /// Mouse or touchpad motion, accelerated as given (unaccelerated: half).
+    pub fn nudge_pointer(&mut self, dx: f64, dy: f64) {
+        self.state
+            .pointer_motion_relative((dx, dy).into(), (dx / 2.0, dy / 2.0).into(), InputTime::now());
+        self.state.after_round();
+    }
+
+    pub fn pointer_location(&self) -> Point<f64, Logical> {
+        self.state.seat.get_pointer().unwrap().current_location()
+    }
+
+    /// A touchpad swipe with `fingers`, in `steps` equal updates covering (dx, dy).
+    pub fn swipe(&mut self, fingers: u32, (dx, dy): (f64, f64), steps: u32, cancelled: bool) {
+        self.state.swipe_begin(fingers, InputTime::now());
+        for _ in 0..steps {
+            let d = (dx / steps as f64, dy / steps as f64);
+            self.state.swipe_update(d.into(), InputTime::now());
+        }
+        self.state.swipe_end(cancelled, InputTime::now());
+        self.state.after_round();
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -400,6 +440,32 @@ pub struct ClientState {
     pub grab_keys: Vec<(u32, bool)>,
     /// The grab's keymap, for a virtual keyboard to pass on.
     pub grab_keymap: Option<(std::os::fd::OwnedFd, u32)>,
+    /// The seat keyboard's latest keymap.
+    pub keymap: Option<(std::os::fd::OwnedFd, u32)>,
+    /// Relative motion: (dx, dy, unaccelerated dx, dy).
+    pub relative: Vec<(f64, f64, f64, f64)>,
+    pub constraint: Vec<ConstraintEvent>,
+    pub gestures: Vec<GestureEvent>,
+    /// Shortcuts inhibitor: true for active, false for inactive.
+    pub inhibitor: Vec<bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ConstraintEvent {
+    Locked,
+    Unlocked,
+    Confined,
+    Unconfined,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum GestureEvent {
+    SwipeBegin(u32),
+    SwipeUpdate(f64, f64),
+    SwipeEnd(bool),
+    PinchBegin(u32),
+    PinchUpdate(f64),
+    PinchEnd(bool),
 }
 
 // Option-wrapped globals keep `Default`; these accessors unwrap them.
@@ -754,6 +820,199 @@ impl TestClient {
     }
 }
 
+impl TestClient {
+    /// The keymap the seat keyboard last sent, as text.
+    pub fn keymap_text(&self) -> String {
+        use std::os::unix::fs::FileExt;
+        let (fd, size) = self.state.keymap.as_ref().expect("a keymap");
+        let file = std::fs::File::from(fd.try_clone().unwrap());
+        let mut buf = vec![0; *size as usize];
+        file.read_exact_at(&mut buf, 0).unwrap();
+        String::from_utf8_lossy(&buf).trim_end_matches('\0').to_owned()
+    }
+
+    pub fn relative_pointer(&mut self) -> zwp_relative_pointer_v1::ZwpRelativePointerV1 {
+        let manager: zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1 =
+            self.bind_global("zwp_relative_pointer_manager_v1", 1, ());
+        let pointer = self.state.pointer.clone().expect("pointer");
+        manager.get_relative_pointer(&pointer, &self.qh, ())
+    }
+
+    fn constraints(&mut self) -> zwp_pointer_constraints_v1::ZwpPointerConstraintsV1 {
+        self.bind_global("zwp_pointer_constraints_v1", 1, ())
+    }
+
+    pub fn lock_pointer(
+        &mut self,
+        surface: &wl_surface::WlSurface,
+        lifetime: zwp_pointer_constraints_v1::Lifetime,
+    ) -> zwp_locked_pointer_v1::ZwpLockedPointerV1 {
+        let constraints = self.constraints();
+        let pointer = self.state.pointer.clone().expect("pointer");
+        constraints.lock_pointer(surface, &pointer, None, lifetime, &self.qh, ())
+    }
+
+    /// Confines the pointer to a rectangle of the surface (x, y, w, h).
+    pub fn confine_pointer(
+        &mut self,
+        surface: &wl_surface::WlSurface,
+        (x, y, w, h): (i32, i32, i32, i32),
+    ) -> zwp_confined_pointer_v1::ZwpConfinedPointerV1 {
+        let constraints = self.constraints();
+        let pointer = self.state.pointer.clone().expect("pointer");
+        let region = self.state.compositor().create_region(&self.qh, ());
+        region.add(x, y, w, h);
+        let confined = constraints.confine_pointer(
+            surface,
+            &pointer,
+            Some(&region),
+            zwp_pointer_constraints_v1::Lifetime::Persistent,
+            &self.qh,
+            (),
+        );
+        region.destroy();
+        confined
+    }
+
+    pub fn swipe_gesture(&mut self) -> zwp_pointer_gesture_swipe_v1::ZwpPointerGestureSwipeV1 {
+        let gestures: zwp_pointer_gestures_v1::ZwpPointerGesturesV1 =
+            self.bind_global("zwp_pointer_gestures_v1", 3, ());
+        let pointer = self.state.pointer.clone().expect("pointer");
+        gestures.get_swipe_gesture(&pointer, &self.qh, ())
+    }
+
+    pub fn pinch_gesture(&mut self) -> zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1 {
+        let gestures: zwp_pointer_gestures_v1::ZwpPointerGesturesV1 =
+            self.bind_global("zwp_pointer_gestures_v1", 3, ());
+        let pointer = self.state.pointer.clone().expect("pointer");
+        gestures.get_pinch_gesture(&pointer, &self.qh, ())
+    }
+
+    pub fn inhibit_shortcuts(
+        &mut self,
+        surface: &wl_surface::WlSurface,
+    ) -> zwp_keyboard_shortcuts_inhibitor_v1::ZwpKeyboardShortcutsInhibitorV1 {
+        let manager: zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1 =
+            self.bind_global("zwp_keyboard_shortcuts_inhibit_manager_v1", 1, ());
+        let seat = self.state.seat.clone().unwrap();
+        manager.inhibit_shortcuts(surface, &seat, &self.qh, ())
+    }
+}
+
+wayland_client::delegate_noop!(ClientState: ignore zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1);
+wayland_client::delegate_noop!(ClientState: ignore zwp_pointer_constraints_v1::ZwpPointerConstraintsV1);
+wayland_client::delegate_noop!(ClientState: ignore zwp_pointer_gestures_v1::ZwpPointerGesturesV1);
+wayland_client::delegate_noop!(ClientState: ignore zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1);
+wayland_client::delegate_noop!(ClientState: ignore wayland_client::protocol::wl_region::WlRegion);
+
+impl Dispatch<zwp_relative_pointer_v1::ZwpRelativePointerV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &zwp_relative_pointer_v1::ZwpRelativePointerV1,
+        event: zwp_relative_pointer_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zwp_relative_pointer_v1::Event::RelativeMotion {
+            dx,
+            dy,
+            dx_unaccel,
+            dy_unaccel,
+            ..
+        } = event
+        {
+            state.relative.push((dx, dy, dx_unaccel, dy_unaccel));
+        }
+    }
+}
+
+impl Dispatch<zwp_locked_pointer_v1::ZwpLockedPointerV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &zwp_locked_pointer_v1::ZwpLockedPointerV1,
+        event: zwp_locked_pointer_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        state.constraint.push(match event {
+            zwp_locked_pointer_v1::Event::Locked => ConstraintEvent::Locked,
+            _ => ConstraintEvent::Unlocked,
+        });
+    }
+}
+
+impl Dispatch<zwp_confined_pointer_v1::ZwpConfinedPointerV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &zwp_confined_pointer_v1::ZwpConfinedPointerV1,
+        event: zwp_confined_pointer_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        state.constraint.push(match event {
+            zwp_confined_pointer_v1::Event::Confined => ConstraintEvent::Confined,
+            _ => ConstraintEvent::Unconfined,
+        });
+    }
+}
+
+impl Dispatch<zwp_pointer_gesture_swipe_v1::ZwpPointerGestureSwipeV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &zwp_pointer_gesture_swipe_v1::ZwpPointerGestureSwipeV1,
+        event: zwp_pointer_gesture_swipe_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use zwp_pointer_gesture_swipe_v1::Event as E;
+        state.gestures.push(match event {
+            E::Begin { fingers, .. } => GestureEvent::SwipeBegin(fingers),
+            E::Update { dx, dy, .. } => GestureEvent::SwipeUpdate(dx, dy),
+            E::End { cancelled, .. } => GestureEvent::SwipeEnd(cancelled != 0),
+            _ => return,
+        });
+    }
+}
+
+impl Dispatch<zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1,
+        event: zwp_pointer_gesture_pinch_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use zwp_pointer_gesture_pinch_v1::Event as E;
+        state.gestures.push(match event {
+            E::Begin { fingers, .. } => GestureEvent::PinchBegin(fingers),
+            E::Update { scale, .. } => GestureEvent::PinchUpdate(scale),
+            E::End { cancelled, .. } => GestureEvent::PinchEnd(cancelled != 0),
+            _ => return,
+        });
+    }
+}
+
+impl Dispatch<zwp_keyboard_shortcuts_inhibitor_v1::ZwpKeyboardShortcutsInhibitorV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &zwp_keyboard_shortcuts_inhibitor_v1::ZwpKeyboardShortcutsInhibitorV1,
+        event: zwp_keyboard_shortcuts_inhibitor_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        state.inhibitor.push(matches!(
+            event,
+            zwp_keyboard_shortcuts_inhibitor_v1::Event::Active
+        ));
+    }
+}
+
 wayland_client::delegate_noop!(ClientState: ignore zwp_text_input_manager_v3::ZwpTextInputManagerV3);
 wayland_client::delegate_noop!(ClientState: ignore zwp_input_method_manager_v2::ZwpInputMethodManagerV2);
 wayland_client::delegate_noop!(ClientState: ignore zwp_input_popup_surface_v2::ZwpInputPopupSurfaceV2);
@@ -1100,7 +1359,10 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for ClientState {
             wl_keyboard::Event::Key { key, state: s, .. } => state
                 .keys
                 .push((key, s == WEnum::Value(wl_keyboard::KeyState::Pressed))),
-            wl_keyboard::Event::Keymap { .. } => state.keymaps += 1,
+            wl_keyboard::Event::Keymap { fd, size, .. } => {
+                state.keymaps += 1;
+                state.keymap = Some((fd, size));
+            }
             _ => {}
         }
     }

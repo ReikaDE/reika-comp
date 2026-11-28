@@ -93,6 +93,38 @@ animations = true
 # monitor's next refresh: lower latency, with visible tearing.
 tearing = true
 
+[mouse]
+# Mice and trackpoints. Pointer speed from -1 (slowest) to 1 (fastest).
+speed = 0.0
+# "adaptive": quick movements take the pointer farther; "flat": the same
+# distance at any speed (often preferred for games).
+acceleration = "adaptive"
+# Scrolling moves the content the way the wheel turns, as on a phone.
+natural-scroll = false
+# Swaps the left and right buttons.
+left-handed = false
+
+[touchpad]
+speed = 0.0
+acceleration = "adaptive"
+natural-scroll = false
+left-handed = false
+# A tap is a click; two fingers a right click, three a middle click.
+tap = true
+# The touchpad ignores touches for a moment after typing.
+disable-while-typing = true
+# "two-finger", "edge" (along the right and bottom edges), or "none".
+scroll = "two-finger"
+# Pressing the touchpad down: "areas" (the bottom right corner is a right
+# click), "fingers" (two fingers right, three middle), or "default" (the
+# touchpad's own).
+click = "default"
+
+[gestures]
+# Swiping left or right with this many fingers on a touchpad shows the
+# desktop to the right or left; other gestures go to the program under the
+# pointer. 3 or 4, or 0 for none.
+desktop-swipe = 4
 
 [desktops]
 # Number of virtual desktops, 1 to 6. Desktops are shared by every screen.

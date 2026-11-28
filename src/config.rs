@@ -32,6 +32,9 @@ pub struct Settings {
     pub keyboard: Keyboard,
     pub desktops: Desktops,
     pub windows: Windows,
+    pub mouse: Pointer,
+    pub touchpad: Touchpad,
+    pub gestures: Gestures,
     pub rules: Vec<Rule>,
     pub outputs: Vec<crate::outputs::OutputRule>,
     pub bindings: BTreeMap<String, String>,
@@ -97,6 +100,76 @@ pub struct Windows {
     pub gaps: u32,
     pub animations: bool,
     pub tearing: bool,
+}
+
+/// Settings every pointing device has (`[mouse]`; `[touchpad]` has them too).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Pointer {
+    /// -1 to 1; 0 is libinput's default.
+    pub speed: f64,
+    pub acceleration: Acceleration,
+    pub natural_scroll: bool,
+    pub left_handed: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Acceleration {
+    #[default]
+    Adaptive,
+    Flat,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Touchpad {
+    pub speed: f64,
+    pub acceleration: Acceleration,
+    pub natural_scroll: bool,
+    pub left_handed: bool,
+    pub tap: bool,
+    pub disable_while_typing: bool,
+    pub scroll: ScrollMethod,
+    pub click: ClickMethod,
+}
+
+impl Touchpad {
+    /// The settings it shares with mice.
+    pub fn pointer(&self) -> Pointer {
+        Pointer {
+            speed: self.speed,
+            acceleration: self.acceleration,
+            natural_scroll: self.natural_scroll,
+            left_handed: self.left_handed,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ScrollMethod {
+    #[default]
+    TwoFinger,
+    Edge,
+    None,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClickMethod {
+    /// The touchpad's own default.
+    #[default]
+    Default,
+    Areas,
+    Fingers,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Gestures {
+    /// Fingers of the horizontal swipe that switches desktops; 0 for none.
+    pub desktop_swipe: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -440,6 +513,9 @@ impl Reika {
         if old.desktops != new.desktops {
             self.set_desktops(new.desktops.count, &new.desktops.names);
         }
+        if old.mouse != new.mouse || old.touchpad != new.touchpad {
+            self.backend.configure_input_devices(new);
+        }
         let keyboard = self.seat.get_keyboard().expect("keyboard");
         if old.keyboard.repeat_delay != new.keyboard.repeat_delay
             || old.keyboard.repeat_rate != new.keyboard.repeat_rate
@@ -667,9 +743,12 @@ mod tests {
                 "bindings",
                 "cursor",
                 "desktops",
+                "gestures",
                 "keyboard",
+                "mouse",
                 "outputs",
                 "rules",
+                "touchpad",
                 "version",
                 "windows"
             ]
@@ -690,6 +769,22 @@ mod tests {
             ]
         );
         assert_eq!(sub("windows"), ["animations", "gaps", "tearing"]);
+        let pointer = ["acceleration", "left-handed", "natural-scroll", "speed"];
+        assert_eq!(sub("mouse"), pointer);
+        assert_eq!(
+            sub("touchpad"),
+            [
+                "acceleration",
+                "click",
+                "disable-while-typing",
+                "left-handed",
+                "natural-scroll",
+                "scroll",
+                "speed",
+                "tap"
+            ]
+        );
+        assert_eq!(sub("gestures"), ["desktop-swipe"]);
     }
 
     #[test]

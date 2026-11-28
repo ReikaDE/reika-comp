@@ -101,6 +101,11 @@ pub struct Reika {
     pub grab_cursor: Option<smithay::input::pointer::CursorIcon>,
     pub cursors: std::cell::RefCell<crate::cursor::Cursors>,
     pub dnd_icon: Option<WlSurface>,
+    /// The touchpad gesture in progress.
+    pub gesture: Option<crate::pointer::Gesture>,
+    /// The keyboard focus changed: pointer constraints are checked after
+    /// the round (the keyboard is locked while it reports the change).
+    pub check_pointer_constraint: bool,
 
     // Protocol state.
     pub compositor_state: CompositorState,
@@ -119,6 +124,7 @@ pub struct Reika {
     /// X display number once Xwayland is ready.
     pub xdisplay: Option<u32>,
     pub xdg_activation_state: smithay::wayland::xdg_activation::XdgActivationState,
+    pub shortcuts_inhibit_state: smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState,
     /// The input method's candidate popup (drawn above every layer).
     pub im_popup: Option<smithay::wayland::input_method::PopupSurface>,
     /// A virtual keyboard's keymap is on the seat; the next physical key
@@ -189,6 +195,11 @@ impl Reika {
         smithay::wayland::text_input::TextInputManagerState::new::<Self>(&dh);
         smithay::wayland::input_method::InputMethodManagerState::new::<Self, _>(&dh, |_| true);
         smithay::wayland::virtual_keyboard::VirtualKeyboardManagerState::new::<Self, _>(&dh, |_| true);
+        smithay::wayland::relative_pointer::RelativePointerManagerState::new::<Self>(&dh);
+        smithay::wayland::pointer_constraints::PointerConstraintsState::new::<Self>(&dh);
+        smithay::wayland::pointer_gestures::PointerGesturesState::new::<Self>(&dh);
+        let shortcuts_inhibit_state =
+            smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState::new::<Self>(&dh);
 
         let mut seat_state = SeatState::new();
         let seat = seat_state.new_wl_seat(&dh, "seat0");
@@ -275,6 +286,8 @@ impl Reika {
             grab_cursor: None,
             cursors: std::cell::RefCell::new(crate::cursor::Cursors::new(None, None, None)),
             dnd_icon: None,
+            gesture: None,
+            check_pointer_constraint: false,
             compositor_state,
             xdg_shell_state,
             xdg_decoration_state,
@@ -292,6 +305,7 @@ impl Reika {
             xwm: None,
             xdisplay: None,
             xdg_activation_state,
+            shortcuts_inhibit_state,
             last_button_serial: None,
             im_popup: None,
             virtual_keymap: false,
@@ -363,6 +377,9 @@ impl Reika {
             self.needs_redraw = true;
         }
         self.focus_order.retain(|w| w.alive());
+        if std::mem::take(&mut self.check_pointer_constraint) {
+            self.update_pointer_constraint();
+        }
         if self.needs_redraw && self.backend.schedule_redraw(&self.loop_handle) {
             self.needs_redraw = false;
         }

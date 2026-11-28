@@ -43,6 +43,7 @@ impl SeatHandler for Reika {
         set_data_device_focus(dh, seat, client.clone());
         set_primary_focus(dh, seat, client);
         self.dismiss_popups_on_focus(focused);
+        self.check_pointer_constraint = true;
     }
 }
 

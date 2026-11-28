@@ -11,6 +11,7 @@ pub mod focus;
 pub mod input;
 pub mod logging;
 pub mod outputs;
+pub mod pointer;
 pub mod render;
 pub mod screenshot;
 pub mod script;

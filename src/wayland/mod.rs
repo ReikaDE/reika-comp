@@ -24,6 +24,8 @@ use smithay::{
     },
 };
 
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+
 use crate::state::Reika;
 
 impl OutputHandler for Reika {}
@@ -46,7 +48,47 @@ impl FractionalScaleHandler for Reika {
     }
 }
 
-impl smithay::wayland::pointer_constraints::PointerConstraintsHandler for Reika {}
+impl smithay::wayland::pointer_constraints::PointerConstraintsHandler for Reika {
+    fn new_constraint(
+        &mut self,
+        _surface: &WlSurface,
+        _pointer: &smithay::input::pointer::PointerHandle<Self>,
+    ) {
+        self.activate_pointer_constraint();
+    }
+
+    fn remove_constraint(
+        &mut self,
+        surface: &WlSurface,
+        _pointer: &smithay::input::pointer::PointerHandle<Self>,
+        removed: smithay::wayland::pointer_constraints::ConstraintRemove,
+    ) {
+        use smithay::wayland::pointer_constraints::{ConstraintRemove, PointerConstraint};
+        if let ConstraintRemove::Destroyed(PointerConstraint::Locked(lock)) = removed
+            && let Some(hint) = lock.cursor_position_hint()
+        {
+            self.pointer_lock_ended(surface, hint);
+        }
+    }
+}
+
+/// Programs that ask for every key (virtual machines, remote desktops) get
+/// them while they have the keyboard: bindings are off for them, except
+/// Ctrl+Alt+F1 to F12, so a console is always reachable.
+impl smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitHandler for Reika {
+    fn keyboard_shortcuts_inhibit_state(
+        &mut self,
+    ) -> &mut smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState {
+        &mut self.shortcuts_inhibit_state
+    }
+
+    fn new_inhibitor(
+        &mut self,
+        inhibitor: smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitor,
+    ) {
+        inhibitor.activate();
+    }
+}
 
 // cursor-shape-v1 also covers tablet tools; tablets arrive with the KMS backend.
 impl smithay::input::tablet::TabletSeatHandler for Reika {

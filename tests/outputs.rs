@@ -8,7 +8,7 @@
 mod common;
 
 use common::*;
-use reika_comp::backend::{headless, kms::clamp_to_outputs};
+use reika_comp::{backend::headless, pointer::clamp_to_outputs};
 use smithay::backend::input::KeyState;
 
 const BLUE: u32 = 0xff33_6699;

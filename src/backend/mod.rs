@@ -4,6 +4,7 @@
 //! Backends: winit (nested development), headless (automated tests), and KMS
 //! (the hardware, from a text console).
 
+pub mod devices;
 pub mod headless;
 pub mod kms;
 pub mod modes;
@@ -45,6 +46,15 @@ impl Backend {
     pub fn shutdown(&mut self, handle: &smithay::reexports::calloop::LoopHandle<'static, crate::Reika>) {
         if let Backend::Kms(b) = self {
             b.shutdown(handle);
+        }
+    }
+
+    /// Applies the mouse and touchpad settings to every input device.
+    pub fn configure_input_devices(&mut self, settings: &crate::config::Settings) {
+        if let Backend::Kms(b) = self {
+            for device in &mut b.input_devices {
+                devices::apply(device, settings);
+            }
         }
     }
 

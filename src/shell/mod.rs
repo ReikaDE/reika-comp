@@ -259,7 +259,7 @@ impl Reika {
             }
         }
         let pointer = self.seat.get_pointer().expect("pointer").current_location();
-        let clamped = crate::backend::kms::clamp_to_outputs(self, pointer);
+        let clamped = crate::pointer::clamp_to_outputs(self, pointer);
         if clamped != pointer {
             self.pointer_motion_to(clamped, smithay::backend::input::InputTime::now());
         }
