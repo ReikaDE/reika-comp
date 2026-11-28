@@ -1346,6 +1346,7 @@ name = "reika-comp"
 version = "0.1.0"
 dependencies = [
  "cosmic-text",
+ "libc",
  "png 0.18.1",
  "reika-config",
  "serde",

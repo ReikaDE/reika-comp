@@ -285,6 +285,10 @@ impl GlobalDispatch2<ExtWorkspaceManagerV1, Reika> for WorkspaceGlobal {
         });
         state.refresh_workspaces();
     }
+
+    fn can_view(&self, client: &Client) -> bool {
+        crate::privilege::unsandboxed(client)
+    }
 }
 
 impl Dispatch2<ExtWorkspaceManagerV1, Reika> for ManagerData {

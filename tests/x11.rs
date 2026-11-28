@@ -344,3 +344,30 @@ fn moves_carry_the_size_last_asked_for() {
     assert_eq!(configured.size, (500, 350).into(), "the move kept the new size");
     assert_eq!(configured.loc.x, loc.x + 100 + 1);
 }
+
+/// Xwayland's client data is Smithay's, not Reika's.
+#[test]
+fn xwayland_has_no_privileges() {
+    use reika_comp::privilege::{self, Group};
+    use smithay::reexports::wayland_server::Resource;
+    let mut f = Fixture::with_options(
+        &["1280x800"],
+        reika_comp::Options {
+            privilege_all: true,
+            ..Default::default()
+        },
+    );
+    let x = X::connect(f.start_xwayland());
+    let id = x.window((0, 0), (400, 300), false);
+    x.map(id);
+    assert!(f.pump_until(WAIT, mapped(id)), "mapped");
+    let surface = x11_window(&f.state, id).unwrap().wl_surface().unwrap();
+    let xwayland = surface.client().unwrap();
+    assert!(
+        xwayland
+            .get_data::<smithay::xwayland::XWaylandClientData>()
+            .is_some()
+    );
+    assert!(!privilege::unsandboxed(&xwayland));
+    assert!(Group::ALL.iter().all(|g| !privilege::has(&xwayland, *g)));
+}

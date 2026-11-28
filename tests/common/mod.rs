@@ -19,12 +19,15 @@ use std::{
 use reika_comp::{
     Options, Reika,
     backend::headless::{self, OutputSpec},
+    privilege::Trust,
     shell::ReikaWindow,
-    state::ClientState as ServerClientState,
 };
 use smithay::{
     backend::input::{ButtonState, InputTime, KeyState, Keycode},
-    reexports::{calloop::EventLoop, wayland_server::Display},
+    reexports::{
+        calloop::EventLoop,
+        wayland_server::{Client, Display},
+    },
     utils::{Logical, Point},
 };
 use wayland_client::{
@@ -54,6 +57,9 @@ use wayland_protocols::wp::pointer_gestures::zv1::client::{
 };
 use wayland_protocols::wp::relative_pointer::zv1::client::{
     zwp_relative_pointer_manager_v1, zwp_relative_pointer_v1,
+};
+use wayland_protocols::wp::security_context::v1::client::{
+    wp_security_context_manager_v1, wp_security_context_v1,
 };
 use wayland_protocols::wp::tearing_control::v1::client::{
     wp_tearing_control_manager_v1, wp_tearing_control_v1,
@@ -140,12 +146,24 @@ impl Fixture {
         Fixture { event_loop, state }
     }
 
+    /// An ordinary client.
     pub fn client(&mut self) -> TestClient {
+        self.client_with(Trust::default())
+    }
+
+    /// A client outside a sandbox, with the given trust. The compositor
+    /// would identify it as the test program, so its trust is set directly.
+    pub fn client_with(&mut self, trust: Trust) -> TestClient {
         let (server, client) = UnixStream::pair().expect("socket pair");
-        self.state
-            .display_handle
-            .insert_client(server, Arc::new(ServerClientState::default()))
-            .expect("insert client");
+        self.state.insert_client(server, trust).expect("insert client");
+        let mut client = self.connect(client);
+        self.bind_globals(&mut client);
+        client
+    }
+
+    /// A client on an existing connection: it knows the globals, and has
+    /// only bound the registry.
+    pub fn connect(&mut self, client: UnixStream) -> TestClient {
         client.set_nonblocking(true).expect("non-blocking client socket");
         let conn = Connection::from_socket(client).expect("client connection");
         let queue = conn.new_event_queue::<ClientState>();
@@ -157,8 +175,13 @@ impl Fixture {
             qh,
             state: ClientState::default(),
         };
+        client.state.registry = Some(registry);
         self.roundtrip(&mut client);
+        client
+    }
 
+    fn bind_globals(&mut self, client: &mut TestClient) {
+        let registry = client.state.registry.clone().expect("registry");
         let qh = client.qh.clone();
         let globals = std::mem::take(&mut client.state.globals);
         let bind = |interface: &str, version: u32| {
@@ -192,12 +215,10 @@ impl Fixture {
             .map(|g| registry.bind(g.0, 4.min(g.2), &qh, ()))
             .collect();
         client.state.globals = globals;
-        client.state.registry = Some(registry.clone());
         let seat = client.state.seat.clone().expect("seat");
         client.state.keyboard = Some(seat.get_keyboard(&client.qh, ()));
         client.state.pointer = Some(seat.get_pointer(&client.qh, ()));
-        self.roundtrip(&mut client);
-        client
+        self.roundtrip(client);
     }
 
     /// One event-loop round, as the compositor runs it.
@@ -262,6 +283,13 @@ impl Fixture {
             self.state.after_round();
         }
         done(&self.state)
+    }
+
+    /// The compositor's side of the client that has a test window.
+    pub fn server_client(&self, w: &TestWindow) -> Client {
+        use smithay::reexports::wayland_server::Resource;
+        let surface = self.window(w).wl_surface().expect("surface");
+        surface.client().expect("a connected client")
     }
 
     pub fn windows(&self) -> Vec<ReikaWindow> {
@@ -873,6 +901,8 @@ impl TestClient {
 wayland_client::delegate_noop!(ClientState: ignore wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1);
 wayland_client::delegate_noop!(ClientState: ignore wp_tearing_control_manager_v1::WpTearingControlManagerV1);
 wayland_client::delegate_noop!(ClientState: ignore wp_tearing_control_v1::WpTearingControlV1);
+wayland_client::delegate_noop!(ClientState: ignore wp_security_context_manager_v1::WpSecurityContextManagerV1);
+wayland_client::delegate_noop!(ClientState: ignore wp_security_context_v1::WpSecurityContextV1);
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum TextEvent {
@@ -891,7 +921,7 @@ pub enum ImEvent {
 }
 
 impl TestClient {
-    fn bind_global<I, U>(&mut self, interface: &str, version: u32, data: U) -> I
+    pub fn bind_global<I, U>(&mut self, interface: &str, version: u32, data: U) -> I
     where
         I: wayland_client::Proxy + 'static,
         U: Send + Sync + 'static,

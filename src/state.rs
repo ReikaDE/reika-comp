@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 ReikaDE contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::{ffi::OsString, sync::Arc, time::Instant};
+use std::{ffi::OsString, time::Instant};
 
 use smithay::utils::IsAlive;
 
@@ -33,6 +33,7 @@ use smithay::{
 
 use crate::{
     backend::Backend,
+    privilege::{self, Trust},
     shell::{FramePart, ReikaWindow},
     theme::Theme,
 };
@@ -165,6 +166,9 @@ pub struct Options {
     /// Take the system's keyboard (systemd-localed) when the settings name
     /// none (off in tests, which must not depend on the machine).
     pub system_keyboard: bool,
+    /// Every client outside a sandbox has every privilege (development;
+    /// not a setting, so it cannot stay on by accident).
+    pub privilege_all: bool,
     /// Socket name; `None` picks the first free `wayland-N`. Tests pass `Some("")` for no socket.
     pub socket: Option<String>,
     pub theme: Option<String>,
@@ -203,13 +207,20 @@ impl Reika {
         smithay::wayland::fractional_scale::FractionalScaleManagerState::new::<Self>(&dh);
         smithay::wayland::cursor_shape::CursorShapeManagerState::new::<Self>(&dh);
 
-        let layer_shell_state = smithay::wayland::shell::wlr_layer::WlrLayerShellState::new::<Self>(&dh);
+        let layer_shell_state = smithay::wayland::shell::wlr_layer::WlrLayerShellState::new_with_filter::<
+            Self,
+            _,
+        >(&dh, privilege::unsandboxed);
+        smithay::wayland::security_context::SecurityContextState::new::<Self, _>(&dh, privilege::unsandboxed);
         let dh_for_xwayland = dh.clone();
         let xdg_activation_state = smithay::wayland::xdg_activation::XdgActivationState::new::<Self>(&dh);
         crate::wayland::tearing::init(&dh);
         smithay::wayland::text_input::TextInputManagerState::new::<Self>(&dh);
-        smithay::wayland::input_method::InputMethodManagerState::new::<Self, _>(&dh, |_| true);
-        smithay::wayland::virtual_keyboard::VirtualKeyboardManagerState::new::<Self, _>(&dh, |_| true);
+        smithay::wayland::input_method::InputMethodManagerState::new::<Self, _>(&dh, privilege::unsandboxed);
+        smithay::wayland::virtual_keyboard::VirtualKeyboardManagerState::new::<Self, _>(
+            &dh,
+            privilege::unsandboxed,
+        );
         smithay::wayland::relative_pointer::RelativePointerManagerState::new::<Self>(&dh);
         smithay::wayland::pointer_constraints::PointerConstraintsState::new::<Self>(&dh);
         smithay::wayland::pointer_gestures::PointerGesturesState::new::<Self>(&dh);
@@ -359,12 +370,7 @@ impl Reika {
         let name = socket.socket_name().to_os_string();
         loop_handle
             .insert_source(socket, |stream, _, state| {
-                if let Err(e) = state
-                    .display_handle
-                    .insert_client(stream, Arc::new(ClientState::default()))
-                {
-                    tracing::warn!("rejected a client: {e}");
-                }
+                state.accept_client(stream);
             })
             .expect("socket source");
         name
@@ -457,6 +463,7 @@ impl Reika {
 #[derive(Default)]
 pub struct ClientState {
     pub compositor_state: CompositorClientState,
+    pub trust: Trust,
 }
 
 impl ClientData for ClientState {

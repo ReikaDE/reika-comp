@@ -20,7 +20,7 @@ pub const DEFAULTS: &str = include_str!("../resources/config.toml");
 pub const SCHEMA: Schema<'static> = Schema {
     defaults: DEFAULTS,
     version: 1,
-    free_tables: &["bindings"],
+    free_tables: &["bindings", "privileged"],
 };
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -38,6 +38,7 @@ pub struct Settings {
     pub touchscreen: Touchscreen,
     pub rules: Vec<Rule>,
     pub outputs: Vec<crate::outputs::OutputRule>,
+    pub privileged: crate::privilege::Programs,
     pub bindings: BTreeMap<String, String>,
 }
 
@@ -756,6 +757,7 @@ mod tests {
                 "keyboard",
                 "mouse",
                 "outputs",
+                "privileged",
                 "rules",
                 "touchpad",
                 "touchscreen",

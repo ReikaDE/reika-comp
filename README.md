@@ -101,6 +101,7 @@ cargo run -- -c alacritty
 | `-c`, `--command CMD` | Start a program once the compositor is ready; repeatable |
 | `--screenshot SECONDS:PATH` | Save the frame after SECONDS as PNG (development) |
 | `--no-xwayland` | Do not start Xwayland |
+| `--privilege-all` | Give every program outside a sandbox every privilege (development; see `[privileged]` in `resources/config.toml`) |
 | `--script FILE` | Drive input and log window geometry (development; commands in `src/script.rs`) |
 
 Environment: `XCURSOR_THEME` and `XCURSOR_SIZE` (also passed to started

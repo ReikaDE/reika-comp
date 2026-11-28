@@ -21,6 +21,7 @@ Options:
   -c, --command CMD          Run CMD in the session once the compositor is ready; repeatable
   --screenshot SECONDS:PATH  Development: save the frame after SECONDS as PNG
   --no-xwayland              Do not start Xwayland
+  --privilege-all            Development: give every program outside a sandbox every privilege
   --script FILE              Development: run a script of input and checks (see src/script.rs)
   -h, --help                 Show this help
 
@@ -69,6 +70,7 @@ fn parse_args() -> Result<Args, String> {
             "--theme" => args.options.theme = Some(value()?),
             "-c" | "--command" => args.commands.push(value()?),
             "--script" => args.script = Some(value()?.into()),
+            "--privilege-all" => args.options.privilege_all = true,
             "--no-xwayland" => args.xwayland = false,
             "--screenshot" => {
                 let v = value()?;

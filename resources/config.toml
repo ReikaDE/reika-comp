@@ -142,6 +142,42 @@ count = 4
 # name is known by its number. More names than the count add desktops.
 names = []
 
+# Programs with privileges: "/path/to/program" = [groups].
+#
+# Other programs do not see the protocols of these groups:
+#   windows   List windows and control them (taskbars)
+#   capture   Capture the screen and windows (screenshots, screen sharing)
+#   outputs   Arrange monitors and turn them off
+#   lock      Lock the session
+#
+# Paths are absolute. A program is recognized by the file at its path, not
+# by the path's name, when it connects: a changed list applies to new
+# connections, and a program updated while it runs needs a restart. For
+# scripts, the file is the interpreter, so a script cannot be listed (and
+# listing its interpreter would include every script). Add programs here
+# without repeating these; an empty list, [], removes one.
+#
+# Programs that connect through a sandbox's security context (Flatpak)
+# never have privileges, and do not see panels' and launchers' layer shell,
+# desktops, input methods, virtual keyboards, or security contexts either.
+#
+# What this does not stop: a hostile program running as you outside a
+# sandbox. It can change these settings, load its code into a listed
+# program, or connect and then become a listed program while keeping a copy
+# of the connection. A listed program also does what its caller asks: any
+# program that can start grim can take a screenshot with it, and so can a
+# sandbox without a security context that has both grim's file and the
+# compositor's socket. The list keeps properly sandboxed programs out, and
+# keeps others from reading or controlling the session by default.
+[privileged]
+"/usr/bin/waybar" = ["windows"]
+"/usr/bin/swaylock" = ["lock"]
+"/usr/bin/grim" = ["capture"]
+"/usr/lib/xdg-desktop-portal-wlr" = ["capture"]
+"/usr/bin/wlr-randr" = ["outputs"]
+"/usr/bin/kanshi" = ["outputs"]
+"/usr/bin/wlopm" = ["outputs"]
+
 # Key bindings: "Modifiers+Key" = "action".
 #
 # Modifiers are Ctrl, Alt, Shift, and Meta (the Windows key), in any order.
