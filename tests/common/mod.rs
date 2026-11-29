@@ -6,6 +6,7 @@
 
 #![allow(dead_code)]
 
+pub mod capture;
 pub mod lock;
 pub mod power;
 pub mod taskbar;
@@ -519,6 +520,7 @@ pub struct TestPopup {
 
 #[derive(Default)]
 pub struct ClientState {
+    pub capture: capture::CaptureEvents,
     pub lock: lock::LockEvents,
     pub power: power::PowerEvents,
     /// Selections offered (`wl_data_device.selection`).
@@ -776,10 +778,13 @@ impl TestClient {
     }
 
     pub fn buffer(&self, (w, h): (i32, i32), color: u32) -> wl_buffer::WlBuffer {
+        self.buffer_of((w, h), &vec![color; (w * h) as usize])
+    }
+
+    /// A buffer with these pixels, in rows.
+    pub fn buffer_of(&self, (w, h): (i32, i32), pixels: &[u32]) -> wl_buffer::WlBuffer {
         let mut file = tempfile::tempfile().expect("shm file");
-        let pixels: Vec<u8> = std::iter::repeat_n(color.to_le_bytes(), (w * h) as usize)
-            .flatten()
-            .collect();
+        let pixels: Vec<u8> = pixels.iter().flat_map(|p| p.to_le_bytes()).collect();
         file.write_all(&pixels).expect("shm write");
         let pool = self
             .state

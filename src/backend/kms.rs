@@ -255,6 +255,10 @@ impl KmsBackend {
         }
     }
 
+    pub fn renderer(&mut self) -> Option<&mut GlesRenderer> {
+        self.device.as_mut().map(|d| &mut d.renderer)
+    }
+
     pub fn import_dmabuf(&mut self, dmabuf: &Dmabuf) -> bool {
         self.device
             .as_mut()

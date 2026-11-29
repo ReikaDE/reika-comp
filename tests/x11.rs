@@ -17,8 +17,8 @@ use smithay::{
 use x11rb::{
     connection::Connection,
     protocol::xproto::{
-        AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt, CreateWindowAux, EventMask,
-        PropMode, WindowClass,
+        AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConfigureWindowAux, ConnectionExt,
+        CreateWindowAux, EventMask, PropMode, WindowClass,
     },
     rust_connection::RustConnection,
     wrapper::ConnectionExt as _,
@@ -812,4 +812,32 @@ fn x11_programs_restore_behind_a_lock_without_a_surface() {
     assert!(f.pump_until(WAIT, |s| s.minimized.is_empty()));
     assert!(f.state.keyboard_focus().is_none());
     assert!(window.data().urgent);
+}
+
+#[test]
+fn x11_windows_are_captured_also_while_hidden() {
+    let mut f = Fixture::new(&["1920x1080"]);
+    let x = X::connect(f.start_xwayland());
+    let id = x.window((0, 0), (400, 300), false);
+    x.map(id);
+    assert!(f.pump_until(WAIT, mapped(id)), "mapped");
+    let window = x11_window(&f.state, id).unwrap();
+    f.pump_until(Duration::from_millis(300), |_| false);
+
+    let mut c = f.capture_client();
+    let session = f.window_session(&mut c, "x11 test", true);
+    assert_eq!(c.session(&session).size, (400, 300), "without its frame");
+    let (buffer, _) = f.capture(&mut c, &session);
+    assert!(buffer.pixels().iter().all(|p| *p == 0xff33_6699));
+
+    f.hide(&window, Hidden::Minimized);
+    let buffer = c.capture_buffer(&session);
+    let frame = c.capture_into(&session, &buffer.buffer);
+    let aux = ChangeWindowAttributesAux::new().background_pixel(0x0099_3311);
+    x.conn.change_window_attributes(id, &aux).unwrap();
+    x.conn.clear_area(false, id, 0, 0, 0, 0).unwrap();
+    x.conn.flush().unwrap();
+    assert_eq!(f.finish(&mut c, &frame).ready, 1);
+    assert!(buffer.pixels().contains(&0xff99_3311));
+    f.assert_hidden(&window, Hidden::Minimized);
 }

@@ -4,6 +4,7 @@
 //! Reika DE's Wayland compositor.
 
 pub mod backend;
+pub mod capture;
 pub mod color;
 pub mod config;
 pub mod cursor;

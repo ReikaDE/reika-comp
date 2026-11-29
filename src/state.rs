@@ -83,6 +83,7 @@ pub struct Reika {
     pub lock: crate::lock::LockState,
     pub idle: crate::idle::IdleState,
     pub power: crate::power::PowerState,
+    pub capture: crate::capture::CaptureState,
     /// A desktop switch being animated.
     pub slide: Option<crate::shell::Slide>,
     /// The window being moved by the pointer, and where letting go would snap it.
@@ -321,6 +322,7 @@ impl Reika {
             lock: crate::lock::LockState::new(&dh_for_xwayland),
             idle,
             power: crate::power::PowerState::new(&dh_for_xwayland),
+            capture: crate::capture::CaptureState::new(&dh_for_xwayland),
             slide: None,
             moving: None,
             snap_preview: None,
@@ -438,6 +440,7 @@ impl Reika {
         if std::mem::take(&mut self.check_pointer_constraint) {
             self.update_pointer_constraint();
         }
+        self.refresh_captures();
         if self.needs_redraw && self.backend.schedule_redraw(&self.loop_handle) {
             self.needs_redraw = false;
         }

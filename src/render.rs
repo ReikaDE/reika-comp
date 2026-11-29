@@ -18,7 +18,7 @@ use smithay::{
     input::pointer::{CursorImageStatus, CursorImageSurfaceData},
     output::Output,
     render_elements,
-    utils::{Logical, Point, Scale},
+    utils::{Logical, Physical, Point, Scale},
     wayland::compositor::with_states,
 };
 
@@ -113,7 +113,11 @@ impl Reika {
 /// Background behind every window until the shell draws a wallpaper: the
 /// theme's sRGB color in the output's blending space (on the CPU).
 pub fn clear_color(state: &Reika, output: &Output) -> [f32; 4] {
-    let blending = color::output_color(output).blending;
+    background(state, color::output_color(output).blending)
+}
+
+/// The background in any blending space.
+pub fn background(state: &Reika, blending: Description) -> [f32; 4] {
     color::convert_premultiplied(
         &Description::SRGB,
         &blending,
@@ -129,13 +133,30 @@ pub fn output_elements(
     renderer: &mut GlesRenderer,
     output: &Output,
 ) -> Vec<OutputRenderElement> {
+    scene(
+        state,
+        renderer,
+        output,
+        color::output_color(output).blending,
+        true,
+    )
+}
+
+/// Like `output_elements`, in any blending space, and with or without the
+/// cursor (captures).
+pub fn scene(
+    state: &Reika,
+    renderer: &mut GlesRenderer,
+    output: &Output,
+    blending: Description,
+    cursor: bool,
+) -> Vec<OutputRenderElement> {
     let mut elements = Vec::new();
     let locked = state.is_locked();
     let Some(output_geo) = state.space.output_geometry(output) else {
         return elements;
     };
     let scale = output.current_scale().fractional_scale();
-    let blending = color::output_color(output).blending;
 
     let pointer = state.seat.get_pointer().expect("pointer").current_location();
     // The drag icon follows the dragging finger, or the pointer.
@@ -157,35 +178,15 @@ pub fn output_elements(
             blending,
         ));
     }
-    if output_geo.to_f64().contains(pointer) {
-        let local = pointer - output_geo.loc.to_f64();
-        match state.effective_cursor() {
-            CursorImageStatus::Surface(surface) => {
-                let hotspot = cursor_hotspot(&surface);
-                let loc = (local - hotspot.to_f64()).to_physical(scale).to_i32_round();
-                elements.extend(surface_tree(
-                    renderer,
-                    &surface,
-                    loc,
-                    scale,
-                    Kind::Cursor,
-                    blending,
-                ));
-            }
-            CursorImageStatus::Named(icon) => {
-                let at = local.to_physical(scale);
-                if let Some(element) = state.cursors.borrow_mut().element(renderer, icon, at, scale) {
-                    // Cursor themes are sRGB.
-                    let element = ColorElement::new(renderer, element, Description::SRGB, blending);
-                    elements.push(OutputRenderElement::Cursor(element));
-                }
-            }
-            CursorImageStatus::Hidden => {}
-        }
+    if cursor && output_geo.to_f64().contains(pointer) {
+        let at = (pointer - output_geo.loc.to_f64()).to_physical(scale);
+        elements.extend(cursor_elements(state, renderer, at, scale, blending));
     }
 
     if locked {
-        elements.extend(lock_elements(state, renderer, output, output_geo, scale));
+        elements.extend(lock_elements(
+            state, renderer, output, output_geo, scale, blending,
+        ));
         return elements;
     }
 
@@ -208,7 +209,9 @@ pub fn output_elements(
     // Layers and windows in the stacking order (`shell::stack`).
     for slot in state.stacking(output) {
         match slot {
-            Slot::Windows => elements.extend(window_elements(state, renderer, output, output_geo, scale)),
+            Slot::Windows => elements.extend(window_elements(
+                state, renderer, output, output_geo, scale, blending,
+            )),
             Slot::Layer(layer) => {
                 let map = layer_map_for_output(output);
                 for surface in map.layers_on(layer).rev() {
@@ -228,6 +231,46 @@ pub fn output_elements(
     elements
 }
 
+/// The cursor with its hotspot at `at`.
+pub fn cursor_elements(
+    state: &Reika,
+    renderer: &mut GlesRenderer,
+    at: Point<f64, Physical>,
+    scale: f64,
+    blending: Description,
+) -> Vec<OutputRenderElement> {
+    match state.effective_cursor() {
+        CursorImageStatus::Surface(surface) => {
+            let hotspot = cursor_hotspot(&surface).to_f64().to_physical(scale);
+            let loc = (at - hotspot).to_i32_round();
+            surface_tree(renderer, &surface, loc, scale, Kind::Cursor, blending)
+        }
+        CursorImageStatus::Named(icon) => {
+            let element = state.cursors.borrow_mut().element(renderer, icon, at, scale);
+            // Cursor themes are sRGB.
+            let element = element.map(|e| ColorElement::new(renderer, e, Description::SRGB, blending));
+            element.map(OutputRenderElement::Cursor).into_iter().collect()
+        }
+        CursorImageStatus::Hidden => Vec::new(),
+    }
+}
+
+/// A window's own surface and subsurfaces, without its frame and popups.
+/// The top-left corner of its content is at the origin.
+pub fn window_content(
+    renderer: &mut GlesRenderer,
+    window: &ReikaWindow,
+    scale: f64,
+    blending: Description,
+) -> Vec<OutputRenderElement> {
+    let Some(surface) = window.wl_surface() else {
+        return Vec::new();
+    };
+    let loc = Point::default() - window.client_geometry().loc;
+    let loc = loc.to_physical_precise_round(scale);
+    surface_tree(renderer, &surface, loc, scale, Kind::Unspecified, blending)
+}
+
 /// The lock program's surface, over the background. Without a lock program,
 /// a red edge instead, so it does not look like a hang.
 fn lock_elements(
@@ -236,8 +279,8 @@ fn lock_elements(
     output: &Output,
     output_geo: Rectangle<i32, Logical>,
     scale: f64,
+    blending: Description,
 ) -> Vec<OutputRenderElement> {
-    let blending = color::output_color(output).blending;
     if let Some(surface) = state.lock_surface(output) {
         return surface_tree(
             renderer,
@@ -277,12 +320,13 @@ fn window_elements(
     output: &Output,
     output_geo: Rectangle<i32, Logical>,
     scale: f64,
+    blending: Description,
 ) -> Vec<OutputRenderElement> {
     let mut out = Vec::new();
     let target = Target {
         geo: output_geo,
         scale,
-        blending: color::output_color(output).blending,
+        blending,
     };
     let slide = state
         .slide

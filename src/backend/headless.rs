@@ -10,10 +10,10 @@ use std::time::Duration;
 
 use smithay::{
     backend::{
-        allocator::Fourcc,
+        allocator::{Fourcc, dmabuf::Dmabuf},
         egl::{EGLContext, EGLDevice, EGLDisplay},
         renderer::{
-            Bind, ExportMem, Offscreen, TextureMapping,
+            Bind, ExportMem, ImportDma, Offscreen, TextureMapping,
             damage::OutputDamageTracker,
             gles::{GlesRenderer, GlesTexture},
         },
@@ -118,6 +118,8 @@ pub struct HeadlessBackend {
     outputs: Vec<HeadlessOutput>,
     /// Another virtual terminal took the (virtual) display.
     taken: bool,
+    /// Clients can make dmabufs: only on a hardware device.
+    dmabufs: bool,
 }
 
 /// Image contents of an output, as `0xAARRGGBB` pixels in rows.
@@ -160,6 +162,14 @@ impl HeadlessBackend {
             clear(&mut self.renderer, o);
         }
         true
+    }
+
+    pub fn import_dmabuf(&mut self, dmabuf: &Dmabuf) -> bool {
+        self.renderer.import_dmabuf(dmabuf, None).is_ok()
+    }
+
+    pub fn has_dmabufs(&self) -> bool {
+        self.dmabufs
     }
 
     pub fn controls_display(&self) -> bool {
@@ -344,9 +354,19 @@ pub fn init(state: &mut Reika, specs: &[OutputSpec]) -> Result<(), Box<dyn std::
             frames: 0,
         });
     }
+    // With a render node (not software rendering), clients can use dmabufs.
+    let dmabufs = EGLDevice::device_for_display(renderer.egl_context().display())
+        .is_ok_and(|d| d.try_get_render_node().is_ok_and(|node| node.is_some()));
+    if dmabufs {
+        let formats = renderer.dmabuf_formats();
+        state
+            .dmabuf_state
+            .create_global::<Reika>(&state.display_handle, formats);
+    }
     state.backend = Backend::Headless(Box::new(HeadlessBackend {
         renderer,
         outputs,
+        dmabufs,
         taken: false,
     }));
     if state.settings.outputs.is_empty() {

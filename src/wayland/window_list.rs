@@ -214,6 +214,14 @@ impl Reika {
             .map(|l| l.id)
     }
 
+    /// The window of an `ext-foreign-toplevel-list-v1` handle.
+    pub fn window_of(&self, handle: &ForeignToplevelHandle) -> Option<ReikaWindow> {
+        let id = handle.identifier();
+        let mut listed = self.window_lists.listed.iter();
+        let id = listed.find(|l| l.ext.identifier() == id)?.id;
+        self.listed_window(id)
+    }
+
     /// A listed window that has not gone away since the last round.
     fn listed_window(&self, id: u64) -> Option<ReikaWindow> {
         let window = &self.window_lists.listed.iter().find(|l| l.id == id)?.window;

@@ -10,7 +10,7 @@ pub mod kms;
 pub mod modes;
 pub mod winit;
 
-use smithay::backend::allocator::dmabuf::Dmabuf;
+use smithay::backend::{allocator::dmabuf::Dmabuf, renderer::gles::GlesRenderer};
 
 pub enum Backend {
     /// Before a backend is set up, and while one is temporarily taken out of
@@ -157,7 +157,27 @@ impl Backend {
         match self {
             Backend::Winit(b) => b.import_dmabuf(dmabuf),
             Backend::Kms(b) => b.import_dmabuf(dmabuf),
-            Backend::Headless(_) | Backend::None => false,
+            Backend::Headless(b) => b.import_dmabuf(dmabuf),
+            Backend::None => false,
+        }
+    }
+
+    /// Whether clients can make dmabufs (linux-dmabuf).
+    pub fn has_dmabufs(&self) -> bool {
+        match self {
+            Backend::Winit(_) | Backend::Kms(_) => true,
+            Backend::Headless(b) => b.has_dmabufs(),
+            Backend::None => false,
+        }
+    }
+
+    /// The renderer, for drawing that is not for an output.
+    pub fn renderer(&mut self) -> Option<&mut GlesRenderer> {
+        match self {
+            Backend::Winit(b) => Some(b.renderer()),
+            Backend::Kms(b) => b.renderer(),
+            Backend::Headless(b) => Some(b.renderer()),
+            Backend::None => None,
         }
     }
 
