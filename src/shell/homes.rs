@@ -15,7 +15,6 @@
 //!   order nor the focus changes.
 
 use smithay::{
-    desktop::space::SpaceElement,
     output::Output,
     reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State,
     utils::{Logical, Point, Rectangle},
@@ -99,7 +98,7 @@ impl Reika {
         let Some(loc) = self.window_location(window) else {
             return;
         };
-        let size = SpaceElement::geometry(window).size;
+        let size = window.coming_size();
         let center = |loc: Point<i32, Logical>| loc.to_f64() + size.to_f64().downscale(2.0).to_point();
         let find = |layout: &Layout, name: &str| layout.iter().find(|(n, _)| n == name).map(|(_, g)| *g);
         let special = window.pending_has(State::Maximized)

@@ -165,9 +165,11 @@ impl Reika {
         }
     }
 
-    /// Snaps a window on an output (default: the one it is mostly on).
+    /// Snaps a window on an output (default: the one it is mostly on). Not
+    /// one that is to be fullscreen. One that is still fullscreen, but is to
+    /// leave, moves when its program answers.
     pub fn snap_window(&mut self, window: &ReikaWindow, snap: Snap, output: Option<Output>) {
-        if window.is_fullscreen() {
+        if window.pending_has(State::Fullscreen) {
             return;
         }
         let Some(output) = output.or_else(|| self.window_output(window)) else {
@@ -175,7 +177,7 @@ impl Reika {
         };
         self.save_restore(window);
         let rect = snap.rect(self.work_area(&output), self.gaps());
-        let extra = frame_extra(window.has_frame(), window.titlebar_height());
+        let extra = frame_extra(window.has_frame_otherwise(), window.titlebar_height());
         window.data().snap = Some(snap);
         window.set_pending_state(State::Maximized, false);
         set_tiled(window, snap.tiled());

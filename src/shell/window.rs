@@ -378,6 +378,17 @@ impl ReikaWindow {
         frame_extra(self.has_frame(), self.titlebar_height())
     }
 
+    /// The frame's size. For a window that is to leave fullscreen, the one
+    /// it will have: it may already be at its new place.
+    pub fn coming_size(&self) -> Size<i32, Logical> {
+        let leaves = self.is_fullscreen() && !self.pending_has(xdg_toplevel::State::Fullscreen);
+        let size = self.xdg().filter(|_| leaves);
+        match size.and_then(|t| t.with_pending_state(|s| s.size)) {
+            Some(size) => size + frame_extra(self.has_frame_otherwise(), self.titlebar_height()),
+            None => self.frame_rect().size,
+        }
+    }
+
     /// The app ID (xdg) or `WM_CLASS` class (X11).
     pub fn app_id(&self) -> String {
         if let Some(x) = self.x11() {
