@@ -63,6 +63,7 @@ impl CompositorHandler for Reika {
             // The initial configure is always allowed.
             let _ = popup.send_configure();
         }
+        self.presentation_committed(surface);
     }
 }
 

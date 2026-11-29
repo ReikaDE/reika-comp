@@ -214,6 +214,102 @@ fn fullscreen_covers_the_requested_output_without_a_frame() {
     assert!(f.window(&w).has_frame());
 }
 
+/// As mpv does with `--fullscreen`: it asks after the initial configure,
+/// and draws its first frame at its own size before it hears the answer.
+#[test]
+fn fullscreen_before_mapping_covers_one_output() {
+    for (requested, origin, size) in [
+        (None, (0, 0), (1920, 1080)),
+        (Some(0), (0, 0), (1920, 1080)),
+        (Some(1), (1920, 0), (1280, 720)),
+    ] {
+        // The first frame is drawn before or after the answer.
+        for waits in [false, true] {
+            let case = format!("{requested:?}, waits: {waits}");
+            let mut f = Fixture::new(&["1920x1080", "1280x720"]);
+            let mut c = f.client();
+            let w = c.toplevel(true);
+            f.roundtrip(&mut c);
+            let output = requested.map(|i| c.state.outputs[i].clone());
+            w.toplevel.set_fullscreen(output.as_ref());
+            if waits {
+                f.roundtrip(&mut c);
+                assert!(c.last_configure(&w).has(State::Fullscreen), "{case}: an answer");
+                assert_eq!(c.last_configure(&w).size, size, "{case}");
+            }
+            c.ack_and_draw(&w, Some((400, 300)), BLUE);
+            f.roundtrip(&mut c);
+            assert_eq!(f.frame_location(&w), Some(origin.into()), "{case}");
+            let configure = c.last_configure(&w);
+            assert!(configure.has(State::Fullscreen), "{case}");
+            assert_eq!(configure.size, size, "{case}");
+            c.ack_and_draw(&w, None, BLUE);
+            f.roundtrip(&mut c);
+            assert_eq!(f.frame_location(&w), Some(origin.into()), "{case}");
+            for (i, output) in f.state.outputs().iter().enumerate() {
+                let covered = i == requested.unwrap_or(0);
+                assert_eq!(f.state.fullscreen_on_top(output), covered, "{case}");
+            }
+            if !waits {
+                // Back to where, and as large as, it would have been.
+                w.toplevel.unset_fullscreen();
+                f.roundtrip(&mut c);
+                assert_eq!(c.last_configure(&w).size, (400, 300), "{case}");
+                let ((x, y), frame) = ((759, 374), f.frame_location(&w).unwrap());
+                assert_eq!((frame.x, frame.y), (x, y), "{case}");
+            }
+        }
+    }
+}
+
+/// Before the initial configure, the request is part of it.
+#[test]
+fn fullscreen_before_the_initial_configure() {
+    let mut f = Fixture::new(&["1920x1080", "1280x720"]);
+    let mut c = f.client();
+    let second = c.state.outputs[1].clone();
+    let index = c.state.windows.len();
+    c.state.windows.push(WindowEvents::default());
+    let surface = c.state.compositor().create_surface(&c.qh, ());
+    let xdg_surface = c.state.wm_base().get_xdg_surface(&surface, &c.qh, index);
+    let toplevel = xdg_surface.get_toplevel(&c.qh, index);
+    let w = TestWindow {
+        surface,
+        xdg_surface,
+        toplevel,
+        decoration: None,
+        index,
+    };
+    w.toplevel.set_fullscreen(Some(&second));
+    f.roundtrip(&mut c);
+    assert!(c.events(&w).configures.is_empty(), "not before the first commit");
+    w.surface.commit();
+    f.roundtrip(&mut c);
+    assert_eq!(c.events(&w).configures.len(), 1);
+    assert!(c.last_configure(&w).has(State::Fullscreen));
+    c.ack_and_draw(&w, None, BLUE);
+    f.roundtrip(&mut c);
+    assert_eq!(f.frame_location(&w), Some((1920, 0).into()));
+
+    // Taken back before the window is mapped, or for an output that is gone.
+    let w = c.toplevel(true);
+    f.roundtrip(&mut c);
+    w.toplevel.set_fullscreen(Some(&second));
+    w.toplevel.unset_fullscreen();
+    c.ack_and_draw(&w, Some((400, 300)), BLUE);
+    f.roundtrip(&mut c);
+    assert!(!c.last_configure(&w).has(State::Fullscreen));
+    let w = c.toplevel(true);
+    f.roundtrip(&mut c);
+    w.toplevel.set_fullscreen(Some(&second));
+    f.roundtrip(&mut c);
+    reika_comp::backend::headless::remove_output(&mut f.state, "HEADLESS-2");
+    c.ack_and_draw(&w, Some((1280, 720)), BLUE);
+    f.roundtrip(&mut c);
+    assert_eq!(f.frame_location(&w), Some((0, 0).into()));
+    assert_eq!(c.last_configure(&w).size, (1920, 1080));
+}
+
 /// Lesson: Waybar drew one frame and stopped; frame callbacks went to
 /// windows only.
 #[test]

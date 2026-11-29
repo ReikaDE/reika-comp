@@ -20,6 +20,7 @@ pub mod logging;
 pub mod outputs;
 pub mod pointer;
 pub mod power;
+pub mod presentation;
 pub mod privilege;
 pub mod render;
 pub mod screenshot;

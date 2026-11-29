@@ -10,6 +10,7 @@ pub mod capture;
 pub mod displays;
 pub mod lock;
 pub mod power;
+pub mod presentation;
 pub mod taskbar;
 
 use std::{
@@ -528,6 +529,7 @@ pub struct ClientState {
     >,
     pub lock: lock::LockEvents,
     pub power: power::PowerEvents,
+    pub presentation: presentation::PresentationEvents,
     /// Selections offered (`wl_data_device.selection`).
     pub selections: u32,
     /// Keys held (evdev codes) at the last `wl_keyboard.enter`.

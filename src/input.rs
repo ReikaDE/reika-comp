@@ -163,19 +163,19 @@ impl Reika {
                 let vt = (raw - Keysym::XF86_Switch_VT_1.raw() + 1) as i32;
                 return FilterResult::Intercept(Some(Action::SwitchVt(vt)));
             }
-            // No bindings while locked. Quitting would leave a console login
-            // without the lock.
-            if inhibited || locked {
+            if inhibited {
                 data.meta_tap = false;
                 return FilterResult::Forward;
             }
-            data.meta_tap = is_meta && !held.ctrl && !held.alt && !held.shift;
+            data.meta_tap = is_meta && !held.ctrl && !held.alt && !held.shift && !locked;
             match data.bindings.get(held, sym) {
-                Some(action) => {
+                // While locked, only what is bound to work then. Quitting
+                // would leave a console login without the lock.
+                Some(action) if !locked || matches!(action, Action::SpawnLocked(_)) => {
                     data.suppressed_keys.push(code);
                     FilterResult::Intercept(Some(action.clone()))
                 }
-                None => FilterResult::Forward,
+                _ => FilterResult::Forward,
             }
         });
         if locked && action.is_some() {
@@ -252,7 +252,7 @@ impl Reika {
                     }
                 }
             }
-            Action::Spawn(command) => self.spawn(&command),
+            Action::Spawn(command) | Action::SpawnLocked(command) => self.spawn(&command),
             Action::Lock => self.start_locker(),
             Action::SwitchVt(vt) => self.backend.change_vt(vt),
             Action::Desktop(index) => self.switch_desktop(index),

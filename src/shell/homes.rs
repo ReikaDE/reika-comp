@@ -70,7 +70,7 @@ impl Reika {
         let waiting: Vec<ReikaWindow> = self.unmapped.iter().filter(|w| waiting(w)).cloned().collect();
         for window in waiting {
             self.map_window(window.clone());
-            if window.pending_has(State::Fullscreen) {
+            if window.x11().is_some() && window.pending_has(State::Fullscreen) {
                 self.fullscreen(&window, None);
             }
         }

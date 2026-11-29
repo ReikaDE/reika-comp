@@ -27,7 +27,12 @@ use smithay::{
 };
 
 use super::{Backend, modes::ModeInfo};
-use crate::{color, outputs::Monitor, render, state::Reika};
+use crate::{
+    color,
+    outputs::{Monitor, Vrr},
+    presentation, render,
+    state::Reika,
+};
 
 /// A virtual output: `WIDTHxHEIGHT[@HZ][*SCALE][+X,Y]`, for example `1920x1080@60*1.5`.
 #[derive(Debug, Clone, PartialEq)]
@@ -115,6 +120,7 @@ struct HeadlessOutput {
     held: bool,
     /// Frames drawn.
     frames: u64,
+    vrr: Vrr,
 }
 
 pub struct HeadlessBackend {
@@ -377,6 +383,7 @@ pub fn init(state: &mut Reika, specs: &[OutputSpec]) -> Result<(), Box<dyn std::
             starting: false,
             held: false,
             frames: 0,
+            vrr: Vrr::Off,
         });
     }
     // With a render node (not software rendering), clients can use dmabufs.
@@ -454,6 +461,11 @@ pub fn set_up(state: &mut Reika) -> bool {
         }
         // Bit depth: the target is made again at the new format.
         set_bit_depth(state, output, resolved.bit_depth);
+        if let Backend::Headless(b) = &mut state.backend
+            && let Some(o) = b.outputs.iter_mut().find(|o| &o.output == output)
+        {
+            o.vrr = resolved.vrr;
+        }
         placed.push((output.clone(), resolved.scale, position));
     }
     if plan.strict && !worked {
@@ -620,15 +632,20 @@ pub fn render(state: &mut Reika) {
             .and_then(|mut fb| {
                 o.damage_tracker
                     .render_output(&mut b.renderer, &mut fb, age, &elements, clear)
-                    .map(|_| ())
+                    .map(|result| (result.damage.is_some(), result.states))
                     .map_err(|e| format!("{e:?}"))
             });
         match result {
-            Ok(()) => {
+            Ok((changed, states)) => {
                 o.rendered = true;
                 o.off = false;
                 o.frames += 1;
                 state.lock_frame_shown(&o.output, drawn);
+                let vrr = o.monitor.vrr_capable && state.uses_vrr(&o.output, o.vrr);
+                let refresh = presentation::refresh(&o.output, vrr);
+                state
+                    .take_feedback(&o.output, &states, changed, refresh)
+                    .shown_now(&o.output);
                 render::send_frames(state, &o.output);
             }
             Err(e) => tracing::warn!(output = o.output.name(), "rendering: {e}"),

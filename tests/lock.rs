@@ -692,6 +692,94 @@ fn no_bindings_work_while_locked() {
 }
 
 #[test]
+fn only_spawn_locked_runs_programs_while_locked() {
+    let dir = tempfile::tempdir().unwrap();
+    let ran = |name: &str| dir.path().join(name).exists();
+    let touch = |action: &str, name: &str| format!("{action} touch '{}'", dir.path().join(name).display());
+    let mut f = Fixture::new(&["640x480"]);
+    f.state.bindings = reika_comp::config::Bindings::parse(
+        &[
+            ("F2", touch("spawn", "spawn")),
+            ("F4", touch("spawn-locked", "locked")),
+            ("Alt+F4", touch("spawn-locked", "alt")),
+            ("Meta", touch("spawn-locked", "meta")),
+        ]
+        .into_iter()
+        .map(|(k, a)| (k.to_string(), a))
+        .collect(),
+    );
+    let (mut locker, lock, _) = f.lock(GREEN);
+    f.roundtrip(&mut locker);
+    locker.state.keys.clear();
+    f.tap(KEY_F2);
+    chord(&mut f, &[KEY_LEFTMETA]);
+    f.roundtrip(&mut locker);
+    assert_eq!(locker.state.keys.len(), 4, "for the lock program");
+    locker.state.keys.clear();
+    f.tap(KEY_F4);
+    assert!(f.pump_until(Duration::from_secs(5), |_| ran("locked")));
+    // Its modifiers do not stay down for the lock program.
+    chord(&mut f, &[KEY_LEFTALT, KEY_F4]);
+    assert!(f.pump_until(Duration::from_secs(5), |_| ran("alt")));
+    f.roundtrip(&mut locker);
+    assert!(!locker.state.keys.iter().any(|(k, _)| *k == KEY_F4 - 8));
+    assert_eq!(locker.state.modifiers, 0);
+    f.pump_until(Duration::from_millis(300), |_| false);
+    assert!(!ran("spawn") && !ran("meta"));
+
+    lock.unlock_and_destroy();
+    f.roundtrip(&mut locker);
+    fs::remove_file(dir.path().join("locked")).unwrap();
+    f.tap(KEY_F2);
+    f.tap(KEY_F4);
+    chord(&mut f, &[KEY_LEFTMETA]);
+    let all = || ran("spawn") && ran("locked") && ran("meta");
+    assert!(f.pump_until(Duration::from_secs(5), |_| all()));
+}
+
+#[test]
+fn the_default_media_keys_work_while_locked() {
+    use reika_comp::config::{Action, Bindings, Mods};
+    use smithay::input::keyboard::Keysym as K;
+    let f = Fixture::new(&["640x480"]);
+    assert_eq!(f.state.bindings, Bindings::parse(&Settings::builtin().bindings));
+    // Evdev's codes, as keyboards send them, and what they run.
+    let keys = [
+        (115, K::XF86_AudioRaiseVolume, "wpctl set-volume"),
+        (114, K::XF86_AudioLowerVolume, "wpctl set-volume"),
+        (113, K::XF86_AudioMute, "wpctl set-mute @DEFAULT_AUDIO_SINK@"),
+        (248, K::XF86_AudioMicMute, "wpctl set-mute @DEFAULT_AUDIO_SOURCE@"),
+        (225, K::XF86_MonBrightnessUp, "brightnessctl set 5%+"),
+        (224, K::XF86_MonBrightnessDown, "brightnessctl set 5%-"),
+        (164, K::XF86_AudioPlay, "playerctl play-pause"),
+        (201, K::XF86_AudioPause, "playerctl pause"),
+        (163, K::XF86_AudioNext, "playerctl next"),
+        (165, K::XF86_AudioPrev, "playerctl previous"),
+        (166, K::XF86_AudioStop, "playerctl stop"),
+    ];
+    let keymap = smithay::input::keyboard::xkb::Keymap::new_from_names(
+        &smithay::input::keyboard::xkb::Context::new(0),
+        "",
+        "",
+        "us",
+        "",
+        None,
+        0,
+    )
+    .unwrap();
+    for (code, sym, command) in keys {
+        assert_eq!(keymap.key_get_syms_by_level((code + 8u32).into(), 0, 0), [sym]);
+        match f.state.bindings.get(Mods::default(), sym) {
+            Some(Action::SpawnLocked(c)) => assert!(c.starts_with(command), "{c}"),
+            other => panic!("{sym:?}: {other:?}"),
+        }
+    }
+    let locked = Settings::builtin().bindings;
+    let locked = locked.values().filter(|a| a.starts_with("spawn-locked"));
+    assert_eq!(locked.count(), keys.len(), "nothing else does");
+}
+
+#[test]
 fn programs_have_no_clipboard_while_locked() {
     let mut f = Fixture::new(&["1280x800"]);
     let mut c = f.client();
@@ -760,7 +848,10 @@ fn a_dead_lock_program_leaves_the_session_locked() {
         assert!(f.state.is_locked());
 
         drop(locker);
-        for _ in 0..3 {
+        // Programs that other tests start hold its connection open for a
+        // moment, between fork and exec.
+        let start = Instant::now();
+        while !f.state.lock_abandoned() && start.elapsed() < Duration::from_secs(2) {
             f.dispatch();
         }
         assert!(f.state.is_locked() && f.state.lock_abandoned());

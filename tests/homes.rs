@@ -414,6 +414,29 @@ fn a_window_that_opens_without_an_output_is_shown_later() {
 }
 
 #[test]
+fn a_fullscreen_window_that_opens_without_an_output_keeps_its_place() {
+    let mut d = Desk::new();
+    d.connect(FIRST, false);
+    d.connect(SECOND, false);
+    let w = d.c.toplevel(true);
+    d.f.roundtrip(&mut d.c);
+    d.c.ack_and_draw(&w, Some((400, 300)), RED);
+    w.toplevel.set_fullscreen(None);
+    d.f.roundtrip(&mut d.c);
+    // Not acknowledged: its frame is not fullscreen yet.
+    d.connect(SECOND, true);
+    d.f.roundtrip(&mut d.c);
+    let sw = d.f.window(&w);
+    let origin = d.at(&sw);
+    assert_eq!(d.c.last_configure(&w).size, (1600, 900));
+    w.toplevel.unset_fullscreen();
+    d.f.roundtrip(&mut d.c);
+    assert_eq!(d.c.last_configure(&w).size, (400, 300));
+    let at = d.at(&sw) - origin;
+    assert_eq!((at.x, at.y), (599, 284), "centered");
+}
+
+#[test]
 fn a_window_restored_while_away_is_on_the_screen() {
     let mut d = Desk::new();
     let (w, sw) = d.window((2300, 500));

@@ -13,7 +13,7 @@ use smithay::{
     output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
     reexports::calloop::EventLoop,
     utils::{Rectangle, Transform},
-    wayland::dmabuf::DmabufFeedbackBuilder,
+    wayland::{dmabuf::DmabufFeedbackBuilder, presentation::Refresh},
 };
 
 use super::{Backend, modes::ModeInfo};
@@ -245,14 +245,19 @@ fn redraw(state: &mut Reika) {
         Ok((renderer, mut framebuffer)) => b
             .damage_tracker
             .render_output(renderer, &mut framebuffer, 0, &elements, clear)
-            .map(|_| ())
+            .map(|result| result.states)
             .map_err(|e| format!("{e:?}")),
         Err(e) => Err(format!("{e:?}")),
     };
     match result {
-        Ok(()) => {
+        Ok(states) => {
+            // The host does not say how often it shows the window.
+            let feedback = state.take_feedback(&b.output, &states, true, Refresh::Unknown);
             match b.graphics.submit(Some(&[Rectangle::from_size(size)])) {
-                Ok(()) => state.lock_frame_shown(&b.output, drawn),
+                Ok(()) => {
+                    state.lock_frame_shown(&b.output, drawn);
+                    feedback.shown_now(&b.output);
+                }
                 Err(e) => tracing::warn!("submitting the frame: {e:?}"),
             }
             state.needs_redraw = false;

@@ -19,6 +19,7 @@ use smithay::{
 
 use super::ReikaWindow;
 use crate::focus::KeyboardFocus;
+use crate::outputs::Vrr;
 use crate::state::Reika;
 use smithay::wayland::seat::WaylandFocus;
 
@@ -57,6 +58,16 @@ impl Reika {
             return false;
         }
         self.top_window(output).is_some_and(|w| w.is_fullscreen())
+    }
+
+    /// Whether an output whose monitor can do VRR uses it now.
+    pub fn uses_vrr(&self, output: &Output, policy: Vrr) -> bool {
+        match policy {
+            Vrr::Off => false,
+            Vrr::On => true,
+            // Games.
+            Vrr::Fullscreen => self.fullscreen_on_top(output),
+        }
     }
 
     /// The top window on an output.
@@ -250,7 +261,7 @@ impl Reika {
 }
 
 /// The root of a subsurface tree (each popup is its own root).
-fn root_of(surface: &WlSurface) -> WlSurface {
+pub fn root_of(surface: &WlSurface) -> WlSurface {
     let mut root = surface.clone();
     while let Some(parent) = get_parent(&root) {
         root = parent;

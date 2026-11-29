@@ -33,6 +33,7 @@ struct Typing {
     app: TestClient,
     window: TestWindow,
     ime: TestClient,
+    popup: wayland_client::protocol::wl_surface::WlSurface,
     ti: wayland_protocols::wp::text_input::zv3::client::zwp_text_input_v3::ZwpTextInputV3,
     im: wayland_protocols_misc::zwp_input_method_v2::client::zwp_input_method_v2::ZwpInputMethodV2,
 }
@@ -72,6 +73,7 @@ fn typing(f: &mut Fixture, caret: (i32, i32, i32, i32)) -> Typing {
         app,
         window,
         ime,
+        popup: popup_surface,
         ti,
         im,
     }
@@ -135,6 +137,25 @@ fn candidates_open_at_the_caret_above_panels() {
         .snapshot("HEADLESS-1")
         .unwrap();
     assert_eq!(shot.pixel(loc.x as usize + 60, loc.y as usize + 30), RED);
+}
+
+#[test]
+fn candidates_get_presentation_feedback() {
+    let mut f = Fixture::new(&["800x600", "800x600"]);
+    let mut t = typing(&mut f, (10, 100, 0, 16));
+    let window = f.window(&t.window);
+    let presentation = t.ime.presentation(2);
+    for (i, x) in [100, 900].into_iter().enumerate() {
+        f.state.place(&window, (x, 100).into());
+        let index = t.ime.feedback(&presentation, &t.popup);
+        t.ime.draw(&t.popup, (120, 60), RED);
+        f.roundtrip(&mut t.ime);
+        f.render();
+        f.roundtrip(&mut t.ime);
+        use wayland_client::Proxy;
+        let output = t.ime.state.outputs[i].id().protocol_id();
+        assert_eq!(t.ime.presented(index).outputs, [output]);
+    }
 }
 
 #[test]

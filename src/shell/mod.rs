@@ -31,7 +31,7 @@ pub(crate) use desktops::dismiss_popups;
 pub use desktops::{Desk, MAX_DESKS, Slide};
 pub use homes::{Home, Layout};
 pub use snap::{Snap, Zone};
-pub use stack::{Hit, Slot};
+pub use stack::{Hit, Slot, root_of};
 pub use window::{
     Anim, BORDER, FramePart, ReikaWindow, Resize, Restore, WindowData, WindowRenderElement, frame_cursor,
     frame_extra,
@@ -227,6 +227,14 @@ impl Reika {
                 Ok(snap) => self.snap_window(&window, snap, Some(output.clone())),
                 Err(e) => tracing::warn!("settings: window rule: {e}"),
             }
+        } else if wants_fullscreen && let Some(t) = window.xdg() {
+            // Also if its first frame is not fullscreen yet (mpv): this
+            // places the window, and keeps that frame's place and size to
+            // go back to. X11 windows may span outputs (`x11_fullscreen`).
+            let requested = t.with_pending_state(|s| s.fullscreen_output.clone());
+            let requested = requested.as_ref().and_then(Output::from_resource);
+            let on = requested.filter(|o| self.space.output_geometry(o).is_some());
+            self.fullscreen(&window, Some(on.unwrap_or_else(|| output.clone())));
         }
         // Not shown yet: nothing to animate from.
         window.data().anim = None;

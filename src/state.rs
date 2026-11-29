@@ -84,6 +84,7 @@ pub struct Reika {
     pub idle: crate::idle::IdleState,
     pub power: crate::power::PowerState,
     pub capture: crate::capture::CaptureState,
+    pub presentation: crate::presentation::PresentationState,
     pub displays: crate::displays::Displays,
     pub output_management: crate::wayland::output_management::OutputManagementState,
     /// A desktop switch being animated.
@@ -327,6 +328,7 @@ impl Reika {
             idle,
             power: crate::power::PowerState::new(&dh_for_xwayland),
             capture: crate::capture::CaptureState::new(&dh_for_xwayland),
+            presentation: crate::presentation::PresentationState::new(&dh_for_xwayland),
             displays: crate::displays::Displays::load(options.displays.clone()),
             output_management: crate::wayland::output_management::OutputManagementState::new(
                 &dh_for_xwayland,
@@ -450,6 +452,7 @@ impl Reika {
             self.update_pointer_constraint();
         }
         self.refresh_captures();
+        self.refresh_presentation();
         if self.needs_redraw && self.backend.schedule_redraw(&self.loop_handle) {
             self.needs_redraw = false;
         }

@@ -222,12 +222,17 @@ locker = "swaylock -f"
 #                                 Move the focused window to the desktop to
 #                                 the right or left, and go along with it
 #   spawn COMMAND                 Run COMMAND with /bin/sh
+#   spawn-locked COMMAND          The same, also while the session is locked
+#                                 (but not as a tap of Meta). Anyone at the
+#                                 keyboard can then run it, and the key never
+#                                 reaches the password field
 #   lock                          Lock the session ([session] locker)
 #   quit                          Quit the compositor
 #   none                          No binding: removes one set in a lower layer
 #
-# Keys bound here go to the compositor, not to the focused program. None
-# work while the session is locked; Ctrl+Alt+F1 to F12 always do.
+# Keys bound here go to the compositor, not to the focused program. While
+# the session is locked, only those with spawn-locked work; Ctrl+Alt+F1 to
+# F12 always do.
 [bindings]
 "Alt+Tab" = "switch-next"
 "Alt+Shift+Tab" = "switch-previous"
@@ -260,9 +265,15 @@ locker = "swaylock -f"
 "Ctrl+Alt+BackSpace" = "quit"
 # The launcher arrives with reika-shell; until then, for example:
 # "Meta" = "spawn fuzzel"
-"XF86AudioRaiseVolume" = "spawn wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+"
-"XF86AudioLowerVolume" = "spawn wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-"
-"XF86AudioMute" = "spawn wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"
-"XF86AudioMicMute" = "spawn wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle"
-"XF86MonBrightnessUp" = "spawn brightnessctl set 5%+"
-"XF86MonBrightnessDown" = "spawn brightnessctl set 5%-"
+# Volume, brightness, and playback.
+"XF86AudioRaiseVolume" = "spawn-locked wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+"
+"XF86AudioLowerVolume" = "spawn-locked wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-"
+"XF86AudioMute" = "spawn-locked wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"
+"XF86AudioMicMute" = "spawn-locked wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle"
+"XF86MonBrightnessUp" = "spawn-locked brightnessctl set 5%+"
+"XF86MonBrightnessDown" = "spawn-locked brightnessctl set 5%-"
+"XF86AudioPlay" = "spawn-locked playerctl play-pause"
+"XF86AudioPause" = "spawn-locked playerctl pause"
+"XF86AudioNext" = "spawn-locked playerctl next"
+"XF86AudioPrev" = "spawn-locked playerctl previous"
+"XF86AudioStop" = "spawn-locked playerctl stop"

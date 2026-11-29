@@ -51,7 +51,7 @@ use smithay::{
             gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
         },
         drm::{
-            DrmDevice, DrmDeviceFd, DrmEvent, DrmNode, NodeType,
+            DrmDevice, DrmDeviceFd, DrmEvent, DrmEventMetadata, DrmEventTime, DrmNode, NodeType,
             compositor::FrameFlags,
             exporter::gbm::GbmFramebufferExporter,
             output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements},
@@ -72,6 +72,7 @@ use smithay::{
         drm::control::{ModeTypeFlags, connector, crtc, property},
         input::{DeviceCapability, Libinput},
         rustix::fs::OFlags,
+        wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind,
         wayland_server::backend::GlobalId,
     },
     utils::{DeviceFd, Transform},
@@ -85,6 +86,7 @@ use smithay_drm_extras::{
 use super::{Backend, modes::ModeInfo};
 use crate::{
     outputs::{Monitor, Vrr},
+    presentation::{self, Feedback},
     render::{self, OutputRenderElement},
     state::Reika,
 };
@@ -94,9 +96,15 @@ const FORMATS: &[Fourcc] = &[Fourcc::Abgr8888, Fourcc::Argb8888];
 /// 10-bit scanout formats, in the order tried.
 const FORMATS_10: &[Fourcc] = &[Fourcc::Abgr2101010, Fourcc::Argb2101010];
 
-/// Kept with each frame until it is shown: the lock it was drawn under
-/// (`Reika::lock_generation`).
-type Drawn = Option<u64>;
+/// Kept with each frame until it is shown.
+#[derive(Debug)]
+struct Drawn {
+    /// The lock it was drawn under (`Reika::lock_generation`).
+    lock: Option<u64>,
+    feedback: Feedback,
+    /// It was allowed to tear.
+    tearing: bool,
+}
 type Manager =
     DrmOutputManager<GbmAllocator<DrmDeviceFd>, GbmFramebufferExporter<DrmDeviceFd>, Drawn, DrmDeviceFd>;
 type KmsOutput =
@@ -651,8 +659,8 @@ fn device_added(state: &mut Reika, node: DrmNode, path: &Path) {
         );
         let token = state
             .loop_handle
-            .insert_source(notifier, move |event, _, state| match event {
-                DrmEvent::VBlank(crtc) => vblank(state, crtc),
+            .insert_source(notifier, move |event, metadata, state| match event {
+                DrmEvent::VBlank(crtc) => vblank(state, crtc, metadata.as_ref()),
                 DrmEvent::Error(e) => tracing::error!("DRM: {e}"),
             })?;
         Ok((
@@ -1229,7 +1237,7 @@ fn enum_value(
     })
 }
 
-fn vblank(state: &mut Reika, crtc: crtc::Handle) {
+fn vblank(state: &mut Reika, crtc: crtc::Handle, metadata: Option<&DrmEventMetadata>) {
     let handle = state.loop_handle.clone();
     let Some(b) = kms(state) else { return };
     let Some(surface) = b.device.as_mut().and_then(|d| d.surfaces.get_mut(&crtc)) else {
@@ -1260,8 +1268,27 @@ fn vblank(state: &mut Reika, crtc: crtc::Handle) {
         surface.timer = schedule(&handle, crtc, delay);
     }
     if let Some((output, drawn)) = shown {
-        state.lock_frame_shown(&output, drawn);
+        state.lock_frame_shown(&output, drawn.lock);
+        send_feedback(&output, drawn, metadata);
     }
+}
+
+/// Answers the feedback of a frame that was shown, with the kernel's time.
+fn send_feedback(output: &Output, drawn: Drawn, metadata: Option<&DrmEventMetadata>) {
+    let mut flags = Kind::HwCompletion;
+    if !drawn.tearing {
+        flags |= Kind::Vsync;
+    }
+    // Drivers without the time say zero.
+    let time = match metadata.map(|m| m.time) {
+        Some(DrmEventTime::Monotonic(time)) if !time.is_zero() => {
+            flags |= Kind::HwClock;
+            time
+        }
+        _ => presentation::now(),
+    };
+    let sequence = metadata.map_or(0, |m| u64::from(m.sequence));
+    drawn.feedback.shown(output, time, sequence, flags);
 }
 
 fn render_surface(state: &mut Reika, crtc: crtc::Handle) {
@@ -1288,12 +1315,7 @@ fn render_one(state: &mut Reika, b: &mut KmsBackend, crtc: crtc::Handle) {
     }
     surface.dirty = false;
     // VRR policy: on, off, or while a fullscreen window is on top (games).
-    let want_vrr = surface.vrr_capable
-        && match surface.vrr {
-            Vrr::Off => false,
-            Vrr::On => true,
-            Vrr::Fullscreen => state.fullscreen_on_top(&surface.output),
-        };
+    let want_vrr = surface.vrr_capable && state.uses_vrr(&surface.output, surface.vrr);
     if want_vrr != surface.vrr_on {
         match surface.drm_output.with_compositor(|c| c.use_vrr(want_vrr)) {
             Ok(()) => {
@@ -1317,16 +1339,23 @@ fn render_one(state: &mut Reika, b: &mut KmsBackend, crtc: crtc::Handle) {
     if tearing {
         flags |= FrameFlags::ALLOW_TEARING;
     }
-    let drawn = state.lock_generation();
+    let lock = state.lock_generation();
+    let refresh = presentation::refresh(&surface.output, surface.vrr_on);
     let elements = render::output_elements(state, &mut device.renderer, &surface.output);
     let result = surface
         .drm_output
         .render_frame(&mut device.renderer, &elements, clear, flags)
         .map_err(|e| format!("{e:?}"))
         .and_then(|frame| {
+            let feedback = state.take_feedback(&surface.output, &frame.states, !frame.is_empty, refresh);
             if frame.is_empty {
                 return Ok(false);
             }
+            let drawn = Drawn {
+                lock,
+                feedback,
+                tearing,
+            };
             surface.drm_output.queue_frame(drawn).map(|_| true).map_err(|e| {
                 let e: SwapBuffersError = e.into();
                 format!("{e:?}")
@@ -1338,7 +1367,7 @@ fn render_one(state: &mut Reika, b: &mut KmsBackend, crtc: crtc::Handle) {
             if !queued {
                 // No change from what is shown (no frame was on its way), and
                 // no vertical blank to wait for.
-                state.lock_frame_shown(&surface.output, drawn);
+                state.lock_frame_shown(&surface.output, lock);
             }
             if queued && surface.tearing {
                 surface.frames += 1;

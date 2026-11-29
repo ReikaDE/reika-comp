@@ -108,6 +108,13 @@ impl Reika {
         }
         self.cursor_status.clone()
     }
+
+    /// Where the drag icon is: it follows the dragging finger, or the pointer.
+    pub fn drag_location(&self) -> Point<f64, Logical> {
+        self.dnd_touch
+            .and_then(|slot| self.touch_points.get(&slot).copied())
+            .unwrap_or_else(|| self.seat.get_pointer().expect("pointer").current_location())
+    }
 }
 
 /// Background behind every window until the shell draws a wallpaper: the
@@ -159,11 +166,7 @@ pub fn scene(
     let scale = output.current_scale().fractional_scale();
 
     let pointer = state.seat.get_pointer().expect("pointer").current_location();
-    // The drag icon follows the dragging finger, or the pointer.
-    let drag = state
-        .dnd_touch
-        .and_then(|slot| state.touch_points.get(&slot).copied())
-        .unwrap_or(pointer);
+    let drag = state.drag_location();
     if let Some(icon) = &state.dnd_icon
         && !locked
         && output_geo.to_f64().contains(drag)
@@ -476,9 +479,15 @@ pub fn send_frames(state: &Reika, output: &Output) {
         return;
     }
     for window in state.space.elements_for_output(output) {
+        // On several outputs (its shadow counts), from one only, or the
+        // program draws too often: mpv then plays its video too fast.
+        let several = state.space.outputs_for_element(window).len() > 1;
+        let surface = window.wl_surface().filter(|_| several);
+        let main = surface.and_then(|s| state.presenting_output(&s));
+        let main = main.unwrap_or_else(|| output.clone());
         window
             .0
-            .send_frame(output, time, throttle, |_, _| Some(output.clone()));
+            .send_frame(output, time, throttle, |_, _| Some(main.clone()));
     }
     // Layer surfaces and their popups (a panel that gets no frame callbacks
     // draws once and stops).

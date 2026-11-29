@@ -153,18 +153,25 @@ impl XdgShellHandler for Reika {
     }
 
     fn fullscreen_request(&mut self, surface: ToplevelSurface, output: Option<WlOutput>) {
-        let output = output.as_ref().and_then(Output::from_resource);
+        let requested = output.as_ref().and_then(Output::from_resource);
         match self.find_window(surface.wl_surface()) {
-            Some(window) if !self.unmapped.contains(&window) => self.fullscreen(&window, output),
+            Some(window) if !self.unmapped.contains(&window) => self.fullscreen(&window, requested),
             _ => {
-                let size = output
+                // Before mapping: applied at map time (`map_window`), on the
+                // output asked for.
+                let size = requested
                     .or_else(|| self.active_output())
                     .and_then(|o| self.space.output_geometry(&o))
                     .map(|g| g.size);
                 surface.with_pending_state(|s| {
                     s.states.set(xdg_toplevel::State::Fullscreen);
                     s.size = size;
+                    s.fullscreen_output = output;
                 });
+                // Some programs wait for the answer before they draw.
+                if surface.is_initial_configure_sent() {
+                    surface.send_pending_configure();
+                }
             }
         }
     }

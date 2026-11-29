@@ -274,6 +274,8 @@ pub enum Action {
     Minimize,
     Fullscreen,
     Spawn(String),
+    /// The same, also while the session is locked.
+    SpawnLocked(String),
     /// Run the locker.
     Lock,
     Quit,
@@ -337,8 +339,9 @@ impl std::str::FromStr for Action {
                     Action::MoveToDesktop(n - 1)
                 });
             }
-            "spawn" if arg.is_empty() => return Err("spawn needs a command".into()),
+            "spawn" | "spawn-locked" if arg.is_empty() => return Err(format!("{name} needs a command")),
             "spawn" => return Ok(Action::Spawn(arg.to_string())),
+            "spawn-locked" => return Ok(Action::SpawnLocked(arg.to_string())),
             _ => return Err(format!("unknown action {name:?}")),
         };
         if !arg.is_empty() {
@@ -857,6 +860,8 @@ mod tests {
             ("Ctrl+NoSuchKey", "close"),
             ("Ctrl+x", "dance"),
             ("Ctrl+y", "close now"),
+            ("Ctrl+z", "spawn-locked"),
+            ("XF86AudioStop", "spawn-locked playerctl stop"),
         ]
         .into_iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -875,6 +880,10 @@ mod tests {
             "letters fold"
         );
         assert_eq!(b.meta_tap, Some(Action::Spawn("fuzzel --dmenu".into())));
-        assert_eq!(b.keys.len(), 2, "bad entries skipped: {b:?}");
+        assert_eq!(
+            b.get(m(false, false, false), Keysym::XF86_AudioStop),
+            Some(&Action::SpawnLocked("playerctl stop".into()))
+        );
+        assert_eq!(b.keys.len(), 3, "bad entries skipped: {b:?}");
     }
 }
