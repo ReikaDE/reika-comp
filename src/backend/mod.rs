@@ -75,6 +75,16 @@ impl Backend {
         }
     }
 
+    /// Whether the outputs can be changed now. When another virtual terminal
+    /// takes over, this is false before `is_shown` is.
+    pub fn controls_display(&self) -> bool {
+        match self {
+            Backend::Kms(b) => b.controls_display(),
+            Backend::Headless(b) => b.controls_display(),
+            Backend::Winit(_) | Backend::None => true,
+        }
+    }
+
     /// Turns an output off until its next frame, so what it shows is gone.
     /// Whether that worked.
     pub fn turn_off(&mut self, output: &smithay::output::Output) -> bool {
@@ -98,6 +108,33 @@ impl Backend {
                 true
             }
             Backend::None => false,
+        }
+    }
+
+    /// Holds the outputs whose monitors are gone, and shows those again
+    /// whose monitors are back. Whether any is to be shown again.
+    pub fn hold_outputs(&mut self) -> bool {
+        match self {
+            Backend::Kms(b) => b.hold_outputs(),
+            Backend::Headless(b) => b.hold_outputs(),
+            Backend::Winit(_) | Backend::None => false,
+        }
+    }
+
+    /// Whether an output is held. It shows nothing then.
+    pub fn is_held(&self, output: &smithay::output::Output) -> bool {
+        match self {
+            Backend::Kms(b) => b.is_held(output),
+            Backend::Headless(b) => b.is_held(output),
+            Backend::Winit(_) | Backend::None => false,
+        }
+    }
+
+    pub fn holds_any(&self) -> bool {
+        match self {
+            Backend::Kms(b) => b.holds_any(),
+            Backend::Headless(b) => b.holds_any(),
+            Backend::Winit(_) | Backend::None => false,
         }
     }
 

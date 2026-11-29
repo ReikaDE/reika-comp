@@ -182,6 +182,8 @@ pub struct Options {
     /// Every client outside a sandbox has every privilege (development;
     /// not a setting, so it cannot stay on by accident).
     pub privilege_all: bool,
+    /// How long outputs are held after waking, not the default (tests).
+    pub settle: Option<std::time::Duration>,
     /// The command that locks the session, over the settings (tests).
     pub locker: Option<String>,
     /// Socket name; `None` picks the first free `wayland-N`. Tests pass `Some("")` for no socket.

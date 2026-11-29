@@ -195,7 +195,10 @@ impl Reika {
 
         let confirmed = !self.backend.is_shown() || {
             let mut outputs = self.space.outputs();
-            outputs.all(|o| session.confirmed.contains(o) || self.power.is_off(o))
+            outputs.all(|o| {
+                let dark = self.power.is_off(o) || self.backend.is_held(o);
+                dark || session.confirmed.contains(o)
+            })
         };
         if confirmed && matches!(session.owner, Owner::Asking(_)) {
             let Owner::Asking(locker) = std::mem::replace(&mut session.owner, Owner::Gone) else {
@@ -358,7 +361,10 @@ impl Reika {
         let late: Vec<Output> = self
             .space
             .outputs()
-            .filter(|o| !session.confirmed.contains(o) && !self.power.is_off(o))
+            .filter(|o| {
+                let dark = self.power.is_off(o) || self.backend.is_held(o);
+                !dark && !session.confirmed.contains(o)
+            })
             .cloned()
             .collect();
         if late.is_empty() {

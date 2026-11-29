@@ -105,6 +105,10 @@ struct HeadlessOutput {
     asleep: bool,
     /// Whether the (virtual) monitor is plugged in.
     connected: bool,
+    /// The monitor offers only other modes than the one in use.
+    starting: bool,
+    /// Kept while its monitor is gone.
+    held: bool,
     /// Frames drawn.
     frames: u64,
 }
@@ -112,6 +116,8 @@ struct HeadlessOutput {
 pub struct HeadlessBackend {
     renderer: GlesRenderer,
     outputs: Vec<HeadlessOutput>,
+    /// Another virtual terminal took the (virtual) display.
+    taken: bool,
 }
 
 /// Image contents of an output, as `0xAARRGGBB` pixels in rows.
@@ -149,16 +155,41 @@ impl HeadlessBackend {
             return false;
         };
         (o.asleep, o.rendered) = (!on, false);
-        if !on && let Ok(mut target) = self.renderer.bind(&mut o.target) {
-            // What it showed is gone, as on a monitor. Not with the output's
-            // own tracker, which would take this for a frame.
-            let mut tracker = OutputDamageTracker::new(o.size, 1.0, Transform::Normal);
-            let (none, black): (&[render::OutputRenderElement], _) = (&[], [0.0, 0.0, 0.0, 1.0]);
-            if let Err(e) = tracker.render_output(&mut self.renderer, &mut target, 0, none, black) {
-                tracing::warn!(output = output.name(), "clearing: {e:?}");
-            }
+        o.held = false;
+        if !on {
+            clear(&mut self.renderer, o);
         }
         true
+    }
+
+    pub fn controls_display(&self) -> bool {
+        !self.taken
+    }
+
+    pub fn hold_outputs(&mut self) -> bool {
+        let mut again = false;
+        if self.taken {
+            return again;
+        }
+        for o in self.outputs.iter_mut().filter(|o| !o.asleep) {
+            let there = o.connected && !o.starting;
+            if !there && !o.held {
+                (o.held, o.rendered) = (true, false);
+                clear(&mut self.renderer, o);
+            } else if there && o.held {
+                o.held = false;
+                again = true;
+            }
+        }
+        again
+    }
+
+    pub fn is_held(&self, output: &Output) -> bool {
+        self.outputs.iter().any(|o| &o.output == output && o.held)
+    }
+
+    pub fn holds_any(&self) -> bool {
+        self.outputs.iter().any(|o| o.held)
     }
 
     /// Frames an output has drawn.
@@ -232,6 +263,19 @@ impl HeadlessBackend {
     }
 }
 
+/// Makes an output black: what it showed is gone, as on a monitor. Not with
+/// the output's own tracker, which would take this for a frame.
+fn clear(renderer: &mut GlesRenderer, o: &mut HeadlessOutput) {
+    let Ok(mut target) = renderer.bind(&mut o.target) else {
+        return;
+    };
+    let mut tracker = OutputDamageTracker::new(o.size, 1.0, Transform::Normal);
+    let (none, black): (&[render::OutputRenderElement], _) = (&[], [0.0, 0.0, 0.0, 1.0]);
+    if let Err(e) = tracker.render_output(renderer, &mut target, 0, none, black) {
+        tracing::warn!(output = o.output.name(), "clearing: {e:?}");
+    }
+}
+
 /// A GLES renderer on an EGL device without any window system.
 fn renderer() -> Result<GlesRenderer, Box<dyn std::error::Error>> {
     let devices: Vec<EGLDevice> = EGLDevice::enumerate()?.collect();
@@ -295,10 +339,16 @@ pub fn init(state: &mut Reika, specs: &[OutputSpec]) -> Result<(), Box<dyn std::
             off: false,
             asleep: false,
             connected: true,
+            starting: false,
+            held: false,
             frames: 0,
         });
     }
-    state.backend = Backend::Headless(Box::new(HeadlessBackend { renderer, outputs }));
+    state.backend = Backend::Headless(Box::new(HeadlessBackend {
+        renderer,
+        outputs,
+        taken: false,
+    }));
     if state.settings.outputs.is_empty() {
         state.outputs_changed();
     } else {
@@ -419,6 +469,39 @@ pub fn set_connected(state: &mut Reika, name: &str, connected: bool) {
     state.update_outputs();
 }
 
+/// Makes a connected virtual monitor offer only other modes, as some do at
+/// first (tests).
+pub fn set_starting(state: &mut Reika, name: &str, starting: bool) {
+    let Backend::Headless(b) = &mut state.backend else {
+        return;
+    };
+    for o in b.outputs.iter_mut().filter(|o| o.output.name() == name) {
+        o.starting = starting;
+    }
+    state.update_outputs();
+}
+
+/// Takes the display away, as another virtual terminal does, or gives it
+/// back (tests).
+pub fn set_taken(state: &mut Reika, taken: bool) {
+    if let Backend::Headless(b) = &mut state.backend {
+        b.taken = taken;
+    }
+    if !taken {
+        state.update_outputs();
+    }
+}
+
+/// No longer holds an output; `reconfigure` takes it away if its monitor is
+/// gone.
+pub fn release_held(state: &mut Reika, output: &Output) {
+    if let Backend::Headless(b) = &mut state.backend {
+        for o in b.outputs.iter_mut().filter(|o| &o.output == output) {
+            o.held = false;
+        }
+    }
+}
+
 /// Takes an output away for good, at once (tests).
 pub fn remove_output(state: &mut Reika, name: &str) {
     let Backend::Headless(b) = &mut state.backend else {
@@ -442,7 +525,7 @@ pub fn render(state: &mut Reika) {
     let Backend::Headless(mut b) = std::mem::replace(&mut state.backend, Backend::None) else {
         return;
     };
-    for o in b.outputs.iter_mut().filter(|o| !o.asleep) {
+    for o in b.outputs.iter_mut().filter(|o| !o.asleep && !o.held) {
         let drawn = state.lock_generation();
         let clear = render::clear_color(state, &o.output);
         let elements = render::output_elements(state, &mut b.renderer, &o.output);

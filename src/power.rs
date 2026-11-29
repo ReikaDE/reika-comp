@@ -14,6 +14,19 @@
 //!   and make it drop the connection again. It would also take away the
 //!   lock surface that the first key of a password goes to. Waking looks at
 //!   the connections first, so only monitors that are there are turned on.
+//! - **Shortly after waking, an output whose monitor drops out is held:** it
+//!   stays, and shows nothing. Some monitors drop the connection as they
+//!   wake, for about three seconds, in which the rest of the password would
+//!   be lost. Held outputs draw nothing: the kernel tries for seconds to
+//!   reach a monitor that is gone. An output is shown again when its monitor
+//!   is back with the mode in use (right after it connects, a monitor may
+//!   offer others), or taken away when that takes too long. Other changes
+//!   wait meanwhile.
+//! - **While another virtual terminal is shown,** changes wait, too: the
+//!   display is not ours. The kernel is asked, because it takes the display
+//!   away before we hear of it: without this, a monitor that dropped out
+//!   during the switch was taken away, and the others were set up again
+//!   without permission.
 
 use std::time::Duration;
 
@@ -37,6 +50,12 @@ use crate::{
     state::Reika,
 };
 
+/// How long after waking outputs are held.
+const SETTLE: Duration = Duration::from_secs(8);
+
+/// How often to look again whether an end of holding can take effect.
+const RETRY: Duration = Duration::from_secs(1);
+
 /// How often surfaces on an output that is off get frame callbacks:
 /// programs that wait for their next frame would hang without.
 const FRAMES: Duration = Duration::from_secs(1);
@@ -49,6 +68,10 @@ pub struct PowerState {
     controls: Vec<(ZwlrOutputPowerV1, Output)>,
     /// The frame callback timer runs.
     frames: bool,
+    /// An output was turned on a moment ago: outputs are held.
+    settling: bool,
+    /// Counts the times outputs were turned on, for the timer.
+    woken: u64,
 }
 
 pub struct ManagerGlobal;
@@ -78,6 +101,11 @@ impl Reika {
         if self.is_on(output) == on {
             return true;
         }
+        if on && self.power.off.len() == 1 {
+            // The last one: changes may have been waiting for it.
+            self.wake();
+            return self.is_on(output);
+        }
         if !self.backend.set_power(output, on) {
             return false;
         }
@@ -85,6 +113,7 @@ impl Reika {
         if on {
             self.power.off.retain(|o| o != output);
             self.needs_redraw = true;
+            self.start_settling();
         } else {
             self.power.off.push(output.clone());
             self.start_slow_frames();
@@ -129,25 +158,77 @@ impl Reika {
             self.send_power(&output);
         }
         self.needs_redraw = true;
+        self.start_settling();
     }
 
-    /// The connections or the settings of the outputs changed: applied now,
-    /// or on waking while an output is off.
+    /// Holds outputs whose monitors drop out, for a while.
+    fn start_settling(&mut self) {
+        self.power.settling = true;
+        self.power.woken += 1;
+        let woken = self.power.woken;
+        let timer = Timer::from_duration(self.options.settle.unwrap_or(SETTLE));
+        let end = move |_, _: &mut (), state: &mut Reika| state.end_settling(woken);
+        if let Err(e) = self.loop_handle.insert_source(timer, end) {
+            tracing::warn!("monitors that drop out on waking are not held: {e}");
+            self.power.settling = false;
+        }
+    }
+
+    /// Takes away the outputs whose monitors did not come back.
+    fn end_settling(&mut self, woken: u64) -> TimeoutAction {
+        if woken != self.power.woken {
+            // Turned on again since.
+            return TimeoutAction::Drop;
+        }
+        if !self.power.off.is_empty() || !self.backend.controls_display() {
+            return TimeoutAction::ToDuration(RETRY);
+        }
+        self.power.settling = false;
+        for output in self.outputs() {
+            if self.backend.is_held(&output) {
+                tracing::info!(output = output.name(), "the monitor did not come back in time");
+                match self.backend {
+                    Backend::Kms(_) => kms::remove_held(self, &output),
+                    Backend::Headless(_) => headless::release_held(self, &output),
+                    _ => {}
+                }
+                self.power.changed = true;
+            }
+        }
+        self.apply_output_changes();
+        TimeoutAction::Drop
+    }
+
+    /// The connections or the settings of the outputs changed: applied as
+    /// soon as that is possible (see the module's description).
     pub fn update_outputs(&mut self) {
         self.power.changed = true;
-        if self.power.off.is_empty() {
+        if self.power.settling && self.backend.hold_outputs() {
+            self.needs_redraw = true;
+        }
+        if self.outputs_can_change() {
             self.apply_output_changes();
         } else {
-            tracing::info!("an output is off; changes to the outputs wait until it is on");
+            tracing::info!(
+                off = self.power.off.len(),
+                held = self.backend.holds_any(),
+                ours = self.backend.controls_display(),
+                "changes to the outputs wait"
+            );
         }
+    }
+
+    fn outputs_can_change(&self) -> bool {
+        self.power.off.is_empty() && !self.backend.holds_any() && self.backend.controls_display()
     }
 
     fn apply_output_changes(&mut self) {
-        if !std::mem::take(&mut self.power.changed) {
+        if !self.power.changed || !self.backend.controls_display() {
             return;
         }
+        self.power.changed = false;
         match self.backend {
-            Backend::Kms(_) => kms::rescan(self),
+            Backend::Kms(_) => self.power.changed = !kms::rescan(self),
             Backend::Headless(_) => headless::reconfigure(self),
             _ => {}
         }
@@ -165,7 +246,7 @@ impl Reika {
             }
             keep && control.is_alive()
         });
-        if self.power.off.is_empty() {
+        if self.power.changed && self.outputs_can_change() {
             self.apply_output_changes();
         }
     }

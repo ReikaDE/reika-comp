@@ -343,3 +343,254 @@ fn an_unknown_mode_is_a_protocol_error() {
     assert!(refused);
     assert!(f.state.is_on(&f.state.outputs()[0]));
 }
+
+// Monitors that drop out after waking, as the MPG 271QX does: both within
+// 0.4 s, and back 3 s after waking.
+
+const BOTH: [&str; 2] = ["HEADLESS-1", "HEADLESS-2"];
+const SETTLE: Duration = Duration::from_millis(400);
+
+fn settling(settle: Duration) -> Fixture {
+    let options = Options {
+        settle: Some(settle),
+        ..Default::default()
+    };
+    Fixture::with_options(&["1280x800", "1280x800"], options)
+}
+
+fn connect(f: &mut Fixture, name: &str, connected: bool) {
+    headless::set_connected(&mut f.state, name, connected);
+    f.state.after_round();
+}
+
+fn is_held(f: &Fixture, i: usize) -> bool {
+    f.state.backend.is_held(&f.state.outputs()[i])
+}
+
+#[test]
+fn a_password_typed_while_the_monitors_drop_out_is_not_lost() {
+    let mut f = settling(Duration::from_secs(60));
+    let mut c = f.client();
+    let w = window(&mut f, &mut c);
+    f.state.place(&f.window(&w), (1400, 100).into());
+    let (mut locker, _lock, surfaces) = f.lock(GREEN);
+    f.render();
+    let (mut power, _) = all_off(&mut f);
+    f.tap(KEY_A);
+    f.render();
+    for name in BOTH {
+        connect(&mut f, name, false);
+        f.tap(KEY_A);
+    }
+    assert!(is_held(&f, 0) && is_held(&f, 1));
+    f.tap(KEY_A);
+
+    // Nothing is drawn to a monitor that is gone, or not ready.
+    let drawn = BOTH.map(|name| frames(&mut f, name));
+    f.render();
+    for name in BOTH {
+        headless::set_starting(&mut f.state, name, true);
+        connect(&mut f, name, true);
+        f.tap(KEY_A);
+        f.render();
+    }
+    assert!(is_held(&f, 0) && is_held(&f, 1), "they offer other modes");
+    assert_eq!(BOTH.map(|name| frames(&mut f, name)), drawn);
+    for name in BOTH {
+        let shot = f.state.backend.headless().unwrap().snapshot(name).unwrap();
+        assert!(
+            shot.pixels.iter().all(|p| p & 0xff_ffff == 0),
+            "{name} shows nothing"
+        );
+        headless::set_starting(&mut f.state, name, false);
+        f.state.after_round();
+        f.tap(KEY_A);
+    }
+    assert!(!is_held(&f, 0) && !is_held(&f, 1));
+    f.render();
+
+    // The whole password, to the same surface.
+    f.roundtrip(&mut locker);
+    assert_eq!(
+        locker.state.keys,
+        [(KEY_A - 8, true), (KEY_A - 8, false)].repeat(8)
+    );
+    assert_eq!(locker.state.keyboard_focus, surfaces[0].id());
+    for name in BOTH {
+        let shot = f.state.backend.headless().unwrap().snapshot(name).unwrap();
+        assert!(
+            shot.pixels.contains(&GREEN) && !shot.pixels.contains(&RED),
+            "{name}"
+        );
+    }
+    assert_eq!(f.frame_location(&w), Some((1400, 100).into()));
+    assert!(f.window(&w).data().home.is_none(), "it never left");
+    f.roundtrip(&mut power);
+    assert_eq!(power.state.power.modes, [[ON, OFF, ON], [ON, OFF, ON]]);
+}
+
+#[test]
+fn a_monitor_that_does_not_come_back_is_taken_away() {
+    let mut f = settling(SETTLE);
+    let mut c = f.client();
+    let w = window(&mut f, &mut c);
+    let sw = f.window(&w);
+    f.state.place(&sw, (1400, 100).into());
+    let _power = all_off(&mut f);
+    f.nudge_pointer(1.0, 0.0);
+    connect(&mut f, "HEADLESS-2", false);
+    assert!(is_held(&f, 1) && !is_held(&f, 0));
+    assert_eq!(f.state.outputs().len(), 2);
+    let start = Instant::now();
+    assert!(f.pump_until(Duration::from_secs(5), |s| s.outputs().len() == 1));
+    assert!(start.elapsed() > SETTLE / 2);
+    assert!(f.frame_location(&w).unwrap().x < 1280);
+    assert!(!f.state.backend.holds_any());
+
+    // It comes back later, and so does its window.
+    connect(&mut f, "HEADLESS-2", true);
+    assert_eq!(f.frame_location(&w), Some((1400, 100).into()));
+    // From now on, one that drops out is taken away at once.
+    connect(&mut f, "HEADLESS-2", false);
+    assert_eq!(f.state.outputs().len(), 1);
+}
+
+#[test]
+fn a_new_monitor_waits_only_while_an_output_is_held() {
+    let mut f = settling(Duration::from_secs(60));
+    connect(&mut f, "HEADLESS-2", false);
+    let _power = all_off(&mut f);
+    f.nudge_pointer(1.0, 0.0);
+    connect(&mut f, "HEADLESS-2", true);
+    assert_eq!(f.state.outputs().len(), 2, "none is held");
+    connect(&mut f, "HEADLESS-2", false);
+    connect(&mut f, "HEADLESS-1", false);
+    assert_eq!(f.state.outputs().len(), 2);
+    connect(&mut f, "HEADLESS-1", true);
+    assert!(is_held(&f, 1) && !is_held(&f, 0), "each by itself");
+    assert_eq!(f.state.outputs().len(), 2);
+}
+
+#[test]
+fn waking_again_holds_outputs_for_the_whole_time_again() {
+    let mut f = settling(SETTLE);
+    let _first = all_off(&mut f);
+    f.nudge_pointer(1.0, 0.0);
+    f.pump_until(SETTLE * 3 / 4, |_| false);
+    let _second = all_off(&mut f);
+    f.nudge_pointer(1.0, 0.0);
+    connect(&mut f, "HEADLESS-2", false);
+    // Past the first time's end.
+    f.pump_until(SETTLE / 2, |_| false);
+    assert!(is_held(&f, 1));
+    assert!(f.pump_until(Duration::from_secs(5), |s| s.outputs().len() == 1));
+}
+
+#[test]
+fn turning_a_held_output_off_and_on_shows_it_again() {
+    let mut f = settling(SETTLE);
+    let _power = all_off(&mut f);
+    f.nudge_pointer(1.0, 0.0);
+    connect(&mut f, "HEADLESS-2", false);
+    assert!(is_held(&f, 1));
+    let _again = all_off(&mut f);
+    assert!(!f.state.backend.holds_any());
+    // The first time ends while they are off: nothing changes.
+    f.pump_until(SETTLE * 2, |_| false);
+    assert_eq!(f.state.outputs().len(), 2);
+    connect(&mut f, "HEADLESS-2", true);
+    assert!(!f.state.is_on(&f.state.outputs()[1]));
+    f.nudge_pointer(1.0, 0.0);
+    let drawn = frames(&mut f, "HEADLESS-2");
+    f.render();
+    assert_eq!(frames(&mut f, "HEADLESS-2"), drawn + 1);
+}
+
+#[test]
+fn locking_does_not_wait_for_a_held_output() {
+    let mut f = settling(Duration::from_secs(60));
+    let _power = all_off(&mut f);
+    f.nudge_pointer(1.0, 0.0);
+    f.render();
+    connect(&mut f, "HEADLESS-2", false);
+    let mut locker = f.locker();
+    locker.request_lock();
+    f.roundtrip(&mut locker);
+    assert!(locker.state.lock.events.is_empty(), "the other one counts");
+    f.render();
+    f.roundtrip(&mut locker);
+    assert_eq!(locker.state.lock.events, ["locked"]);
+}
+
+#[test]
+fn a_monitor_that_is_gone_is_not_turned_on_first() {
+    let mut f = Fixture::new(&["1280x800", "1280x800"]);
+    let (mut c, controls) = f.power_client();
+    controls[1].set_mode(Mode::Off);
+    f.roundtrip(&mut c);
+    connect(&mut f, "HEADLESS-2", false);
+    controls[1].set_mode(Mode::On);
+    f.roundtrip(&mut c);
+    f.roundtrip(&mut c);
+    assert_eq!(c.state.power.modes[1], [ON, OFF, None]);
+    assert_eq!(f.state.outputs().len(), 1);
+}
+
+// While another virtual terminal takes the display, the kernel refuses
+// changes before the session's pause arrives.
+
+#[test]
+fn a_monitor_that_drops_out_during_a_terminal_switch_keeps_its_output() {
+    let mut f = Fixture::new(&["1280x800", "1280x800"]);
+    let mut c = f.client();
+    let w = window(&mut f, &mut c);
+    f.state.place(&f.window(&w), (1400, 100).into());
+    headless::set_taken(&mut f.state, true);
+    connect(&mut f, "HEADLESS-2", false);
+    assert_eq!(f.state.outputs().len(), 2);
+    connect(&mut f, "HEADLESS-2", true);
+    headless::set_taken(&mut f.state, false);
+    f.state.after_round();
+    assert_eq!(f.state.outputs().len(), 2);
+    assert_eq!(f.frame_location(&w), Some((1400, 100).into()));
+    assert!(f.window(&w).data().home.is_none(), "it never left");
+
+    // One that is still gone is taken away afterwards.
+    headless::set_taken(&mut f.state, true);
+    connect(&mut f, "HEADLESS-2", false);
+    headless::set_taken(&mut f.state, false);
+    f.state.after_round();
+    assert_eq!(f.state.outputs().len(), 1);
+}
+
+#[test]
+fn waking_while_the_display_is_taken_changes_no_connections() {
+    let mut f = settling(Duration::from_secs(60));
+    let _power = all_off(&mut f);
+    connect(&mut f, "HEADLESS-2", false);
+    headless::set_taken(&mut f.state, true);
+    f.nudge_pointer(1.0, 0.0);
+    f.state.after_round();
+    assert_eq!(f.state.outputs().len(), 2, "it waits");
+    connect(&mut f, "HEADLESS-1", false);
+    assert!(!f.state.backend.holds_any(), "nothing can be turned off");
+    connect(&mut f, "HEADLESS-1", true);
+    connect(&mut f, "HEADLESS-2", true);
+    headless::set_taken(&mut f.state, false);
+    f.state.after_round();
+    assert_eq!(f.state.outputs().len(), 2);
+}
+
+#[test]
+fn holding_does_not_end_while_the_display_is_taken() {
+    let mut f = settling(SETTLE);
+    let _power = all_off(&mut f);
+    f.nudge_pointer(1.0, 0.0);
+    connect(&mut f, "HEADLESS-2", false);
+    assert!(is_held(&f, 1));
+    headless::set_taken(&mut f.state, true);
+    f.pump_until(SETTLE * 2, |_| false);
+    assert!(is_held(&f, 1));
+    headless::set_taken(&mut f.state, false);
+    assert!(f.pump_until(Duration::from_secs(5), |s| s.outputs().len() == 1));
+}
