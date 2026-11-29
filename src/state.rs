@@ -78,6 +78,7 @@ pub struct Reika {
     pub next_desk_id: u32,
     pub workspaces: crate::wayland::workspace::WorkspaceState,
     pub window_lists: crate::wayland::window_list::WindowListState,
+    pub lock: crate::lock::LockState,
     /// A desktop switch being animated.
     pub slide: Option<crate::shell::Slide>,
     /// The window being moved by the pointer, and where letting go would snap it.
@@ -149,6 +150,11 @@ pub struct Reika {
     /// A virtual keyboard's keymap is on the seat; the next physical key
     /// restores the configured one.
     pub virtual_keymap: bool,
+    /// Keys that virtual keyboards hold down.
+    pub virtual_keys: Vec<(
+        smithay::input::keyboard::KeyboardSource,
+        smithay::backend::input::Keycode,
+    )>,
     /// Serial of the latest pointer button press, for activation tokens.
     pub last_button_serial: Option<smithay::utils::Serial>,
 
@@ -172,6 +178,8 @@ pub struct Options {
     /// Every client outside a sandbox has every privilege (development;
     /// not a setting, so it cannot stay on by accident).
     pub privilege_all: bool,
+    /// The command that locks the session, over the settings (tests).
+    pub locker: Option<String>,
     /// Socket name; `None` picks the first free `wayland-N`. Tests pass `Some("")` for no socket.
     pub socket: Option<String>,
     pub theme: Option<String>,
@@ -302,6 +310,7 @@ impl Reika {
             next_desk_id: 0,
             workspaces: crate::wayland::workspace::WorkspaceState::new(&dh_for_xwayland),
             window_lists: crate::wayland::window_list::WindowListState::new(&dh_for_xwayland),
+            lock: crate::lock::LockState::new(&dh_for_xwayland),
             slide: None,
             moving: None,
             snap_preview: None,
@@ -345,6 +354,7 @@ impl Reika {
             last_button_serial: None,
             im_popup: None,
             virtual_keymap: false,
+            virtual_keys: Vec::new(),
             needs_redraw: true,
             screenshot: None,
         };
@@ -403,6 +413,7 @@ impl Reika {
         for desk in &mut self.desks {
             desk.hidden.retain(|(w, _)| w.alive());
         }
+        self.refresh_lock();
         self.refresh_workspaces();
         self.refresh_window_lists();
         if self.needs_redraw {
@@ -433,9 +444,13 @@ impl Reika {
             Some(n) => child.env("DISPLAY", format!(":{n}")),
             None => child.env_remove("DISPLAY"),
         };
-        if let Some(socket) = &self.socket_name {
-            child.env("WAYLAND_DISPLAY", socket);
-        }
+        // Without a socket (tests), nothing may reach the session that the
+        // compositor was started in: a locker would lock that one. Unset,
+        // programs try `wayland-0`.
+        match &self.socket_name {
+            Some(socket) => child.env("WAYLAND_DISPLAY", socket),
+            None => child.env("WAYLAND_DISPLAY", "/nonexistent/wayland"),
+        };
         let cursors = self.cursors.borrow();
         let child = child
             .arg("-c")

@@ -306,7 +306,10 @@ impl Dispatch2<ExtWorkspaceManagerV1, Reika> for ManagerData {
         };
         match request {
             ext_workspace_manager_v1::Request::Commit => {
-                let requests = std::mem::take(&mut manager.pending);
+                let mut requests = std::mem::take(&mut manager.pending);
+                if state.is_locked() {
+                    requests.clear();
+                }
                 state.apply_workspace_requests(requests);
             }
             ext_workspace_manager_v1::Request::Stop => {

@@ -9,6 +9,7 @@ use smithay::{
     backend::renderer::{
         element::{
             AsRenderElements, Kind,
+            solid::SolidColorRenderElement,
             surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
         },
         gles::GlesRenderer,
@@ -36,8 +37,13 @@ render_elements! {
     pub OutputRenderElement<=GlesRenderer>;
     Frame = crate::decoration::FrameElement,
     Cursor = ColorElement<crate::cursor::CursorElement>,
+    // Its color is converted before it is made.
+    Solid = SolidColorRenderElement,
     Surface = ColorElement<WaylandSurfaceRenderElement<GlesRenderer>>,
 }
+
+/// Width of the edge around an output whose lock program died, logical pixels.
+const LOCK_EDGE: f64 = 4.0;
 
 /// Where elements are drawn: an output's area, scale, and blending space.
 #[derive(Clone, Copy)]
@@ -115,13 +121,16 @@ pub fn clear_color(state: &Reika, output: &Output) -> [f32; 4] {
     )
 }
 
-/// Everything on an output, front to back: drag icon, cursor, windows.
+/// Everything on an output, front to back: drag icon, cursor, windows. While
+/// the session is locked, only the cursor and the lock. Every backend draws
+/// this, so nothing else is shown anywhere.
 pub fn output_elements(
     state: &Reika,
     renderer: &mut GlesRenderer,
     output: &Output,
 ) -> Vec<OutputRenderElement> {
     let mut elements = Vec::new();
+    let locked = state.is_locked();
     let Some(output_geo) = state.space.output_geometry(output) else {
         return elements;
     };
@@ -135,6 +144,7 @@ pub fn output_elements(
         .and_then(|slot| state.touch_points.get(&slot).copied())
         .unwrap_or(pointer);
     if let Some(icon) = &state.dnd_icon
+        && !locked
         && output_geo.to_f64().contains(drag)
     {
         let loc = (drag - output_geo.loc.to_f64()).to_physical(scale).to_i32_round();
@@ -174,6 +184,11 @@ pub fn output_elements(
         }
     }
 
+    if locked {
+        elements.extend(lock_elements(state, renderer, output, output_geo, scale));
+        return elements;
+    }
+
     // The input method's candidates, above every layer (spike S1b).
     if let Some(popup) = state.im_popup.as_ref().filter(|p| p.alive())
         && let Some(loc) = state.im_popup_location()
@@ -211,6 +226,46 @@ pub fn output_elements(
         }
     }
     elements
+}
+
+/// The lock program's surface, over the background. Without a lock program,
+/// a red edge instead, so it does not look like a hang.
+fn lock_elements(
+    state: &Reika,
+    renderer: &mut GlesRenderer,
+    output: &Output,
+    output_geo: Rectangle<i32, Logical>,
+    scale: f64,
+) -> Vec<OutputRenderElement> {
+    let blending = color::output_color(output).blending;
+    if let Some(surface) = state.lock_surface(output) {
+        return surface_tree(
+            renderer,
+            surface,
+            (0, 0).into(),
+            scale,
+            Kind::Unspecified,
+            blending,
+        );
+    }
+    if !state.lock_abandoned() {
+        return Vec::new();
+    }
+    let danger = state.theme.color("danger").premultiplied();
+    let color = color::convert_premultiplied(&Description::SRGB, &blending, danger);
+    let size = output_geo.size.to_physical_precise_round::<_, i32>(scale);
+    let edge = (LOCK_EDGE * scale).round().max(1.0) as i32;
+    let rects = [
+        Rectangle::new((0, 0).into(), (size.w, edge).into()),
+        Rectangle::new((0, size.h - edge).into(), (size.w, edge).into()),
+        Rectangle::new((0, edge).into(), (edge, size.h - 2 * edge).into()),
+        Rectangle::new((size.w - edge, edge).into(), (edge, size.h - 2 * edge).into()),
+    ];
+    let elements =
+        state.lock.edge.iter().zip(rects).map(|(id, rect)| {
+            SolidColorRenderElement::new(id.clone(), rect, 0, color, Kind::Unspecified).into()
+        });
+    elements.collect()
 }
 
 /// Windows on an output, front to back, with the snap preview right under
@@ -369,6 +424,13 @@ fn cursor_hotspot(
 pub fn send_frames(state: &Reika, output: &Output) {
     let time = state.start_time.elapsed();
     let throttle = Some(Duration::from_secs(1));
+    if state.is_locked() {
+        if let Some(surface) = state.lock_surface(output) {
+            send_frames_surface_tree(surface, output, time, throttle, |_, _| Some(output.clone()));
+        }
+        send_cursor_frames(state, output, time, throttle);
+        return;
+    }
     for window in state.space.elements_for_output(output) {
         window
             .0
@@ -387,6 +449,11 @@ pub fn send_frames(state: &Reika, output: &Output) {
             Some(output.clone())
         });
     }
+    send_cursor_frames(state, output, time, throttle);
+}
+
+/// Frame callbacks for the cursor and the drag icon, on the pointer's output.
+fn send_cursor_frames(state: &Reika, output: &Output, time: Duration, throttle: Option<Duration>) {
     let on_output = state.space.output_geometry(output).is_some_and(|g| {
         g.to_f64()
             .contains(state.seat.get_pointer().expect("pointer").current_location())

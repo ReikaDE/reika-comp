@@ -105,6 +105,11 @@ impl Reika {
                 tracing::warn!("restoring the keymap: {e:?}");
             }
         }
+        let locked = self.is_locked();
+        if locked && keyboard.is_grabbed() {
+            // An input method took the keyboard again: it must not see the password.
+            keyboard.unset_grab(self);
+        }
         // A program that inhibits shortcuts gets every key while it has the keyboard.
         let inhibited = {
             use smithay::wayland::{
@@ -153,7 +158,9 @@ impl Reika {
                 let vt = (raw - Keysym::XF86_Switch_VT_1.raw() + 1) as i32;
                 return FilterResult::Intercept(Some(Action::SwitchVt(vt)));
             }
-            if inhibited {
+            // No bindings while locked. Quitting would leave a console login
+            // without the lock.
+            if inhibited || locked {
                 data.meta_tap = false;
                 return FilterResult::Forward;
             }
@@ -166,6 +173,12 @@ impl Reika {
                 None => FilterResult::Forward,
             }
         });
+        if locked && action.is_some() {
+            // Only keys that are sent bring changed modifiers along: without
+            // this, the Ctrl and Alt of the lock binding would stay down for
+            // the lock program, and the password could not be typed.
+            keyboard.advertise_modifier_state(self);
+        }
         if let Some(Some(action)) = action {
             self.run_action(action, held);
         }
@@ -228,6 +241,7 @@ impl Reika {
                 }
             }
             Action::Spawn(command) => self.spawn(&command),
+            Action::Lock => self.start_locker(),
             Action::SwitchVt(vt) => self.backend.change_vt(vt),
             Action::Desktop(index) => self.switch_desktop(index),
             Action::DesktopStep { forward } => {
@@ -314,6 +328,7 @@ impl Reika {
     pub fn pointer_target(&self, pos: Point<f64, Logical>) -> PointerTarget {
         let (window, origin) = match self.hit(pos) {
             None => return (None, None),
+            Some(Hit::Lock { surface, origin }) => return (Some((surface, origin)), None),
             Some(Hit::Layer { surface, .. }) => return (surface, None),
             Some(Hit::Window { window, origin }) => (window, origin),
         };
@@ -347,6 +362,7 @@ impl Reika {
     /// leaves focus alone and never raises windows; the desktop clears focus.
     pub(crate) fn focus_at(&mut self, pos: Point<f64, Logical>, serial: smithay::utils::Serial) {
         match self.hit(pos) {
+            Some(Hit::Lock { .. }) => self.set_keyboard_focus(None),
             Some(Hit::Window { window, .. }) => {
                 self.raise(&window);
                 if !window.is_activated() || !self.wl_focus_is(&window) {

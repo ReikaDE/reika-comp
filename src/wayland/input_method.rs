@@ -20,7 +20,7 @@
 //!   output.
 
 use smithay::{
-    backend::input::{Event, InputEvent, KeyboardKeyEvent},
+    backend::input::{Event, InputEvent, KeyState, KeyboardKeyEvent},
     desktop::{PopupManager, layer_map_for_output, utils::bbox_from_surface_tree},
     input::keyboard::FilterResult,
     reexports::wayland_server::protocol::wl_surface::WlSurface,
@@ -62,6 +62,9 @@ impl smithay::wayland::text_input::TextInputActivation for Reika {}
 
 impl VirtualKeyboardHandler for Reika {
     fn process_virtual_keyboard_event(&mut self, event: InputEvent<VirtualKeyboardBackend>) {
+        if self.is_locked() {
+            return;
+        }
         let keyboard = self.seat.get_keyboard().expect("keyboard");
         let im_client = self.seat.input_method().keyboard_grab_client();
         let from_im = |device: &smithay::wayland::virtual_keyboard::VirtualKeyboardDevice| {
@@ -88,6 +91,11 @@ impl VirtualKeyboardHandler for Reika {
                             tracing::warn!("virtual keyboard keymap: {e:?}");
                         }
                         self.virtual_keymap = true;
+                    }
+                    let key = (device.source(), event.key_code());
+                    self.virtual_keys.retain(|k| *k != key);
+                    if event.state() == KeyState::Pressed {
+                        self.virtual_keys.push(key);
                     }
                     keyboard.input_from_source::<(), _>(
                         device.source(),

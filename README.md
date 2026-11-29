@@ -133,8 +133,9 @@ focused app), Alt+F4 (close), Ctrl+Alt+Left/Right (desktop to the left or
 right), Ctrl+Meta+Shift+Left/Right (take the focused window there),
 Ctrl+F1 to F6 (desktop *n*), Ctrl+Shift+F1 to F6 (send the focused window to
 desktop *n*), Meta+Left/Right (snap to a half), Meta+Up (maximize),
-Meta+Down (restore), Ctrl+Alt+Backspace (quit), and volume and brightness keys
-(through `wpctl` and `brightnessctl`). For example:
+Meta+Down (restore), Ctrl+Alt+L (lock, with swaylock unless the `[session]`
+settings name another locker), Ctrl+Alt+Backspace (quit), and volume and
+brightness keys (through `wpctl` and `brightnessctl`). For example:
 
 ```toml
 [keyboard]

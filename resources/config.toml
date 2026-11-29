@@ -142,6 +142,13 @@ count = 4
 # name is known by its number. More names than the count add desktops.
 names = []
 
+[session]
+# The program that locks the session: run by the lock action, and again (at
+# most three times a minute) if it dies while the session is locked, which
+# stays locked until a lock program unlocks it. It needs the "lock" group
+# under [privileged]. Empty: none.
+locker = "swaylock -f"
+
 # Programs with privileges: "/path/to/program" = [groups].
 #
 # Other programs do not see the protocols of these groups:
@@ -207,10 +214,12 @@ names = []
 #                                 Move the focused window to the desktop to
 #                                 the right or left, and go along with it
 #   spawn COMMAND                 Run COMMAND with /bin/sh
+#   lock                          Lock the session ([session] locker)
 #   quit                          Quit the compositor
 #   none                          No binding: removes one set in a lower layer
 #
-# Keys bound here go to the compositor, not to the focused program.
+# Keys bound here go to the compositor, not to the focused program. None
+# work while the session is locked; Ctrl+Alt+F1 to F12 always do.
 [bindings]
 "Alt+Tab" = "switch-next"
 "Alt+Shift+Tab" = "switch-previous"
@@ -239,6 +248,7 @@ names = []
 "Ctrl+Shift+F4" = "move-to-desktop 4"
 "Ctrl+Shift+F5" = "move-to-desktop 5"
 "Ctrl+Shift+F6" = "move-to-desktop 6"
+"Ctrl+Alt+L" = "lock"
 "Ctrl+Alt+BackSpace" = "quit"
 # The launcher arrives with reika-shell; until then, for example:
 # "Meta" = "spawn fuzzel"

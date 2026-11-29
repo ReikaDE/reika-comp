@@ -6,7 +6,7 @@ use std::time::Duration;
 use reika_comp::{
     Options, Reika,
     backend::{self, headless::OutputSpec},
-    limits, logging,
+    limits, logging, signals,
 };
 use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
 
@@ -103,6 +103,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     limits::raise();
 
     let mut event_loop: EventLoop<'static, Reika> = EventLoop::try_new()?;
+    signals::init(&event_loop.handle())?;
     let display: Display<Reika> = Display::new()?;
     let mut state = Reika::new(
         display,

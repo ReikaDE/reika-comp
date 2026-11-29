@@ -731,3 +731,85 @@ fn restoring_a_window_focuses_it_when_that_is_allowed() {
         assert!(!window.data().urgent);
     }
 }
+
+#[test]
+fn x11_programs_take_nothing_from_the_lock_screen() {
+    use smithay::backend::input::{ButtonState, InputTime};
+    let mut f = Fixture::new(&["1280x800"]);
+    let x = X::connect(f.start_xwayland());
+    let id = x.window((0, 0), (400, 300), false);
+    x.map(id);
+    assert!(f.pump_until(WAIT, mapped(id)));
+    let window = x11_window(&f.state, id).unwrap();
+    let before = f.state.space.element_location(&window);
+    let (mut locker, lock, surfaces) = f.lock(0xff00_ff00);
+    let on_lock = |f: &Fixture| {
+        use smithay::reexports::wayland_server::Resource;
+        match f.state.keyboard_focus() {
+            Some(KeyboardFocus::Surface(s)) => Some(s.id().protocol_id()) == surfaces[0].id(),
+            _ => false,
+        }
+    };
+    assert!(on_lock(&f));
+
+    // Moves are allowed during any press: here, one on the lock surface.
+    f.move_pointer(640.0, 400.0);
+    f.state
+        .pointer_button(BTN_LEFT, ButtonState::Pressed, InputTime::now());
+    f.state.after_round();
+    for direction in [8, 4] {
+        x.message(id, "_NET_WM_MOVERESIZE", [640, 400, direction, 1, 1]);
+    }
+    x.message(id, "_NET_ACTIVE_WINDOW", [1, 0, 0, 0, 0]);
+    f.pump_until(Duration::from_millis(300), |_| false);
+    assert!(f.state.moving.is_none() && window.data().resize.is_none());
+    f.move_pointer(700.0, 450.0);
+    assert_eq!(f.state.space.element_location(&window), before);
+    f.roundtrip(&mut locker);
+    assert_eq!(locker.state.pointer_focus, surfaces[0].id());
+    f.state
+        .pointer_button(BTN_LEFT, ButtonState::Released, InputTime::now());
+    assert!(on_lock(&f));
+
+    f.state.minimize(&window);
+    f.state.after_round();
+    window.data().urgent = false;
+    x.message(id, "WM_CHANGE_STATE", [NORMAL, 0, 0, 0, 0]);
+    assert!(f.pump_until(WAIT, |s| s.minimized.is_empty()));
+    assert!(on_lock(&f));
+    assert!(window.data().urgent);
+
+    // A new window, and a menu.
+    let new = x.window((0, 0), (300, 200), false);
+    x.map(new);
+    let menu = x.window((50, 50), (100, 100), true);
+    x.map(menu);
+    assert!(f.pump_until(WAIT, mapped(new)) && f.pump_until(WAIT, mapped(menu)));
+    assert!(on_lock(&f));
+    lock.unlock_and_destroy();
+    f.roundtrip(&mut locker);
+    assert!(f.pump_until(WAIT, |s| s.keyboard_focus().is_some_and(|k| k.x11().is_some())));
+}
+
+/// With no lock surface nothing has the keyboard, and otherwise X11
+/// programs may then take it.
+#[test]
+fn x11_programs_restore_behind_a_lock_without_a_surface() {
+    let mut f = Fixture::new(&["1280x800"]);
+    let x = X::connect(f.start_xwayland());
+    let ids = [0, 1].map(|_| x.window((0, 0), (400, 300), false));
+    for id in ids {
+        x.map(id);
+        assert!(f.pump_until(WAIT, mapped(id)));
+    }
+    let window = x11_window(&f.state, ids[0]).unwrap();
+    f.state.minimize(&window);
+    let mut locker = f.locker();
+    locker.request_lock();
+    f.roundtrip(&mut locker);
+    assert!(f.state.keyboard_focus().is_none());
+    x.message(ids[0], "WM_CHANGE_STATE", [NORMAL, 0, 0, 0, 0]);
+    assert!(f.pump_until(WAIT, |s| s.minimized.is_empty()));
+    assert!(f.state.keyboard_focus().is_none());
+    assert!(window.data().urgent);
+}

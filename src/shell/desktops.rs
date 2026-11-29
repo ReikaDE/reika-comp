@@ -282,7 +282,7 @@ impl Reika {
 }
 
 /// Closes a window's menus before it is hidden.
-fn dismiss_popups(window: &ReikaWindow) {
+pub(crate) fn dismiss_popups(window: &ReikaWindow) {
     let Some(surface) = window.wl_surface() else {
         return;
     };

@@ -177,6 +177,7 @@ fn redraw(state: &mut Reika) {
     };
 
     let size = b.graphics.window_size();
+    let drawn = state.lock_generation();
     let elements = render::output_elements(state, b.graphics.renderer(), &b.output);
     let clear = render::clear_color(state, &b.output);
     let result = match b.graphics.bind() {
@@ -191,8 +192,9 @@ fn redraw(state: &mut Reika) {
     };
     match result {
         Ok(()) => {
-            if let Err(e) = b.graphics.submit(Some(&[Rectangle::from_size(size)])) {
-                tracing::warn!("submitting the frame: {e:?}");
+            match b.graphics.submit(Some(&[Rectangle::from_size(size)])) {
+                Ok(()) => state.lock_frame_shown(&b.output, drawn),
+                Err(e) => tracing::warn!("submitting the frame: {e:?}"),
             }
             state.needs_redraw = false;
             if let Some(path) = state.screenshot.take() {

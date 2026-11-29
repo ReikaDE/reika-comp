@@ -99,6 +99,8 @@ struct HeadlessOutput {
     target: GlesTexture,
     size: (i32, i32),
     rendered: bool,
+    /// Turned off until its next frame.
+    off: bool,
 }
 
 pub struct HeadlessBackend {
@@ -128,6 +130,16 @@ impl HeadlessBackend {
                 o.rendered = false;
             }
         }
+    }
+
+    /// Turns an output off until its next frame.
+    pub fn turn_off(&mut self, output: &Output) -> bool {
+        let o = self.outputs.iter_mut().find(|o| &o.output == output);
+        o.map(|o| (o.off, o.rendered) = (true, false)).is_some()
+    }
+
+    pub fn is_off(&self, name: &str) -> bool {
+        self.outputs.iter().any(|o| o.output.name() == name && o.off)
     }
 
     pub fn renderer(&mut self) -> &mut GlesRenderer {
@@ -249,6 +261,7 @@ pub fn init(state: &mut Reika, specs: &[OutputSpec]) -> Result<(), Box<dyn std::
             target,
             size: (spec.width, spec.height),
             rendered: false,
+            off: false,
         });
     }
     state.backend = Backend::Headless(Box::new(HeadlessBackend { renderer, outputs }));
@@ -380,6 +393,7 @@ pub fn render(state: &mut Reika) {
         return;
     };
     for o in &mut b.outputs {
+        let drawn = state.lock_generation();
         let clear = render::clear_color(state, &o.output);
         let elements = render::output_elements(state, &mut b.renderer, &o.output);
         let age = if o.rendered { 1 } else { 0 };
@@ -396,6 +410,8 @@ pub fn render(state: &mut Reika) {
         match result {
             Ok(()) => {
                 o.rendered = true;
+                o.off = false;
+                state.lock_frame_shown(&o.output, drawn);
                 render::send_frames(state, &o.output);
             }
             Err(e) => tracing::warn!(output = o.output.name(), "rendering: {e}"),

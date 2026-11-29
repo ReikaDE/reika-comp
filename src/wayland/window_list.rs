@@ -226,6 +226,9 @@ impl Reika {
     fn window_list_request(&mut self, window: &ReikaWindow, request: wlr_handle::Request) {
         use wlr_handle::Request;
         use xdg_toplevel::State;
+        if self.is_locked() {
+            return;
+        }
         let shown = self.space.elements().any(|w| w == window);
         let maximized = window.pending_has(State::Maximized);
         let fullscreen = window.pending_has(State::Fullscreen);

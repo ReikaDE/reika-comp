@@ -414,7 +414,7 @@ impl XwmHandler for Reika {
         if !self.minimized.contains(&window) {
             return;
         }
-        if self.keyboard_focus().is_none_or(|f| f.x11().is_some()) {
+        if !self.is_locked() && self.keyboard_focus().is_none_or(|f| f.x11().is_some()) {
             self.unminimize(&window);
         } else {
             self.unminimize_behind(&window);

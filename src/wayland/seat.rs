@@ -40,8 +40,16 @@ impl SeatHandler for Reika {
         let surface = focused.and_then(|f| f.wl_surface()).map(|s| s.into_owned());
         let client = surface.as_ref().and_then(|s| dh.get_client(s.id()).ok());
         let focused = surface.as_ref();
-        set_data_device_focus(dh, seat, client.clone());
-        set_primary_focus(dh, seat, client);
+        if self.is_locked() {
+            self.clear_clipboard_focus();
+            // No input method for the password.
+            use smithay::wayland::text_input::TextInputSeat;
+            seat.text_input().leave();
+            seat.text_input().set_focus(None);
+        } else {
+            set_data_device_focus(dh, seat, client.clone());
+            set_primary_focus(dh, seat, client);
+        }
         self.dismiss_popups_on_focus(focused);
         self.check_pointer_constraint = true;
     }
@@ -92,6 +100,10 @@ impl WaylandDndGrabHandler for Reika {
         serial: Serial,
         type_: GrabType,
     ) {
+        if self.is_locked() {
+            source.cancel();
+            return;
+        }
         match type_ {
             GrabType::Pointer => {
                 let pointer = seat.get_pointer().expect("pointer");

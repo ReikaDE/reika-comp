@@ -116,6 +116,7 @@ impl Reika {
         if state.keyboard_interactivity == KeyboardInteractivity::Exclusive
             && matches!(state.layer, Layer::Top | Layer::Overlay)
             && !self.keyboard_on(surface)
+            && !self.is_locked()
         {
             tracing::info!(
                 namespace = layer.namespace(),

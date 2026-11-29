@@ -89,9 +89,13 @@ const FORMATS: &[Fourcc] = &[Fourcc::Abgr8888, Fourcc::Argb8888];
 /// 10-bit scanout formats, in the order tried.
 const FORMATS_10: &[Fourcc] = &[Fourcc::Abgr2101010, Fourcc::Argb2101010];
 
+/// Kept with each frame until it is shown: the lock it was drawn under
+/// (`Reika::lock_generation`).
+type Drawn = Option<u64>;
 type Manager =
-    DrmOutputManager<GbmAllocator<DrmDeviceFd>, GbmFramebufferExporter<DrmDeviceFd>, (), DrmDeviceFd>;
-type KmsOutput = DrmOutput<GbmAllocator<DrmDeviceFd>, GbmFramebufferExporter<DrmDeviceFd>, (), DrmDeviceFd>;
+    DrmOutputManager<GbmAllocator<DrmDeviceFd>, GbmFramebufferExporter<DrmDeviceFd>, Drawn, DrmDeviceFd>;
+type KmsOutput =
+    DrmOutput<GbmAllocator<DrmDeviceFd>, GbmFramebufferExporter<DrmDeviceFd>, Drawn, DrmDeviceFd>;
 
 struct Surface {
     output: Output,
@@ -233,6 +237,26 @@ impl KmsBackend {
         self.device
             .as_mut()
             .is_some_and(|d| d.renderer.import_dmabuf(dmabuf, None).is_ok())
+    }
+
+    /// Whether this session's virtual terminal is shown.
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
+    /// Turns an output off; its next frame turns it on again.
+    pub fn turn_off(&mut self, output: &Output) -> bool {
+        let surfaces = self.device.iter_mut().flat_map(|d| d.surfaces.values_mut());
+        let Some(surface) = surfaces.into_iter().find(|s| &s.output == output) else {
+            return false;
+        };
+        if let Err(e) = surface.drm_output.with_compositor(|c| c.clear()) {
+            tracing::error!(output = output.name(), "turning the output off: {e}");
+            return false;
+        }
+        surface.pending = false;
+        surface.dirty = true;
+        true
     }
 
     /// Ctrl+Alt+F*n*.
@@ -991,8 +1015,11 @@ fn vblank(state: &mut Reika, crtc: crtc::Handle) {
     let Some(surface) = b.device.as_mut().and_then(|d| d.surfaces.get_mut(&crtc)) else {
         return;
     };
-    if let Err(e) = surface.drm_output.frame_submitted() {
-        tracing::warn!(output = surface.output.name(), "frame: {e:?}");
+    let mut shown = None;
+    match surface.drm_output.frame_submitted() {
+        Ok(Some(drawn)) => shown = Some((surface.output.clone(), drawn)),
+        Ok(None) => {}
+        Err(e) => tracing::warn!(output = surface.output.name(), "frame: {e:?}"),
     }
     surface.pending = false;
     if surface.dirty && surface.timer.is_none() {
@@ -1006,6 +1033,9 @@ fn vblank(state: &mut Reika, crtc: crtc::Handle) {
             frame.mul_f64(0.6)
         };
         surface.timer = schedule(&handle, crtc, delay);
+    }
+    if let Some((output, drawn)) = shown {
+        state.lock_frame_shown(&output, drawn);
     }
 }
 
@@ -1062,6 +1092,7 @@ fn render_one(state: &mut Reika, b: &mut KmsBackend, crtc: crtc::Handle) {
     if tearing {
         flags |= FrameFlags::ALLOW_TEARING;
     }
+    let drawn = state.lock_generation();
     let elements = render::output_elements(state, &mut device.renderer, &surface.output);
     let result = surface
         .drm_output
@@ -1071,7 +1102,7 @@ fn render_one(state: &mut Reika, b: &mut KmsBackend, crtc: crtc::Handle) {
             if frame.is_empty {
                 return Ok(false);
             }
-            surface.drm_output.queue_frame(()).map(|_| true).map_err(|e| {
+            surface.drm_output.queue_frame(drawn).map(|_| true).map_err(|e| {
                 let e: SwapBuffersError = e.into();
                 format!("{e:?}")
             })
@@ -1079,6 +1110,11 @@ fn render_one(state: &mut Reika, b: &mut KmsBackend, crtc: crtc::Handle) {
     match result {
         Ok(queued) => {
             surface.pending = queued;
+            if !queued {
+                // No change from what is shown (no frame was on its way), and
+                // no vertical blank to wait for.
+                state.lock_frame_shown(&surface.output, drawn);
+            }
             if queued && surface.tearing {
                 surface.frames += 1;
                 let elapsed = surface.counted_since.elapsed();

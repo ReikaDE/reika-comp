@@ -39,6 +39,7 @@ pub struct Settings {
     pub rules: Vec<Rule>,
     pub outputs: Vec<crate::outputs::OutputRule>,
     pub privileged: crate::privilege::Programs,
+    pub session: Session,
     pub bindings: BTreeMap<String, String>,
 }
 
@@ -94,6 +95,13 @@ pub fn glob(pattern: &str, text: &str) -> bool {
         }
     }
     p[pi..].iter().all(|&c| c == '*')
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Session {
+    /// The command that locks the session; empty for none.
+    pub locker: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -266,6 +274,8 @@ pub enum Action {
     Minimize,
     Fullscreen,
     Spawn(String),
+    /// Run the locker.
+    Lock,
     Quit,
     /// Ctrl+Alt+F*n* (built in, not a setting).
     SwitchVt(i32),
@@ -304,6 +314,7 @@ impl std::str::FromStr for Action {
             "snap" => return arg.parse().map(|s| Action::Snap(Some(s))),
             "minimize" => Action::Minimize,
             "fullscreen" => Action::Fullscreen,
+            "lock" => Action::Lock,
             "quit" => Action::Quit,
             "desktop-next" => Action::DesktopStep { forward: true },
             "desktop-previous" => Action::DesktopStep { forward: false },
@@ -759,6 +770,7 @@ mod tests {
                 "outputs",
                 "privileged",
                 "rules",
+                "session",
                 "touchpad",
                 "touchscreen",
                 "version",
@@ -780,6 +792,7 @@ mod tests {
                 "variant"
             ]
         );
+        assert_eq!(sub("session"), ["locker"]);
         assert_eq!(sub("windows"), ["animations", "gaps", "tearing"]);
         let pointer = ["acceleration", "left-handed", "natural-scroll", "speed"];
         assert_eq!(sub("mouse"), pointer);

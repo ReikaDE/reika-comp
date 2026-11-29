@@ -179,7 +179,7 @@ impl Reika {
     /// A lock that ended: the pointer goes where the client hinted (in the
     /// surface's coordinates), as for a game's menu after mouse look.
     pub fn pointer_lock_ended(&mut self, surface: &WlSurface, hint: Point<f64, Logical>) {
-        let Some(origin) = self.surface_origin(surface) else {
+        let Some(origin) = self.surface_origin(surface).filter(|_| !self.is_locked()) else {
             return;
         };
         let pos = clamp_to_outputs(self, origin.to_f64() + hint);
@@ -189,7 +189,7 @@ impl Reika {
     pub fn swipe_begin(&mut self, fingers: u32, time: InputTime) {
         let swipe = self.settings.gestures.desktop_swipe;
         let pointer = self.seat.get_pointer().expect("pointer");
-        if swipe > 0 && fingers == swipe {
+        if swipe > 0 && fingers == swipe && !self.is_locked() {
             self.gesture = Some(Gesture::Desktops(Point::default()));
             return;
         }

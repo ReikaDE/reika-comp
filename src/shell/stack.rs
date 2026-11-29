@@ -25,6 +25,11 @@ use smithay::wayland::seat::WaylandFocus;
 /// What is under a point.
 #[derive(Debug, Clone)]
 pub enum Hit {
+    /// The lock program's surface and its global origin.
+    Lock {
+        surface: WlSurface,
+        origin: Point<f64, Logical>,
+    },
     /// A layer surface (or its popup); the surface and its global origin.
     Layer {
         layer: LayerSurface,
@@ -46,7 +51,11 @@ pub enum Slot {
 
 impl Reika {
     /// Whether the top window on an output is fullscreen (it then covers the top layer).
+    /// Not while the session is locked: the window is not shown then.
     pub fn fullscreen_on_top(&self, output: &Output) -> bool {
+        if self.is_locked() {
+            return false;
+        }
         let Some(geo) = self.space.output_geometry(output) else {
             return false;
         };
@@ -59,7 +68,7 @@ impl Reika {
 
     /// Whether the top window on an output is fullscreen and asks to tear.
     pub fn tearing_on(&self, output: &Output) -> bool {
-        if !self.settings.windows.tearing {
+        if !self.settings.windows.tearing || self.is_locked() {
             return false;
         }
         let Some(geo) = self.space.output_geometry(output) else {
@@ -98,6 +107,11 @@ impl Reika {
 
     /// The top-most thing under a point.
     pub fn hit(&self, pos: Point<f64, Logical>) -> Option<Hit> {
+        // Nothing else while the session is locked.
+        if self.is_locked() {
+            let (surface, origin) = self.lock_surface_under(pos)?;
+            return Some(Hit::Lock { surface, origin });
+        }
         let output = self.space.output_under(pos).next()?.clone();
         let output_loc = self.space.output_geometry(&output)?.loc;
         let local = pos - output_loc.to_f64();
@@ -145,12 +159,16 @@ impl Reika {
             == Some(surface)
     }
 
-    /// Moves the keyboard. An exclusive layer keeps it whatever is asked.
+    /// Moves the keyboard. While locked, the lock surface keeps it whatever
+    /// is asked (checked first); otherwise, an exclusive layer does.
     /// Focus on anything but a window deactivates every window (with a configure).
     pub fn set_keyboard_focus(&mut self, surface: Option<KeyboardFocus>) {
-        let surface = match self.exclusive_layer() {
-            Some(exclusive) => Some(KeyboardFocus::Surface(exclusive)),
-            None => surface,
+        let surface = if self.is_locked() {
+            self.lock_focus().map(KeyboardFocus::Surface)
+        } else if let Some(exclusive) = self.exclusive_layer() {
+            Some(KeyboardFocus::Surface(exclusive))
+        } else {
+            surface
         };
         let is_window = surface.as_ref().is_some_and(|s| {
             self.space
@@ -168,6 +186,10 @@ impl Reika {
         if self.keyboard_focus() != surface {
             let keyboard = self.seat.get_keyboard().expect("keyboard");
             keyboard.set_focus(self, surface, SERIAL_COUNTER.next_serial());
+        }
+        if self.is_locked() {
+            // `focus_changed` does not run when nothing gets the focus.
+            self.clear_clipboard_focus();
         }
         self.needs_redraw = true;
     }
@@ -195,6 +217,7 @@ impl Reika {
     /// and a panel without keyboard focus gets no focus-leave either.)
     pub fn dismiss_popups_outside(&mut self, pos: Point<f64, Logical>) {
         let clicked = self.hit(pos).and_then(|h| match h {
+            Hit::Lock { surface, .. } => Some(root_of(&surface)),
             Hit::Layer { surface, .. } => surface.map(|(s, _)| root_of(&s)),
             Hit::Window { window, origin } => window
                 .0

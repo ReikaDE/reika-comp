@@ -67,6 +67,26 @@ impl Backend {
         }
     }
 
+    /// Whether anything is shown: not while another virtual terminal is.
+    pub fn is_shown(&self) -> bool {
+        match self {
+            Backend::Kms(b) => b.is_active(),
+            _ => true,
+        }
+    }
+
+    /// Turns an output off until its next frame, so what it shows is gone.
+    /// Whether that worked.
+    pub fn turn_off(&mut self, output: &smithay::output::Output) -> bool {
+        match self {
+            Backend::Kms(b) => b.turn_off(output),
+            Backend::Headless(b) => b.turn_off(output),
+            // A host that asks for no frames does not show the window.
+            Backend::Winit(_) => true,
+            Backend::None => false,
+        }
+    }
+
     /// Ctrl+Alt+F*n*: only on the console.
     pub fn change_vt(&mut self, vt: i32) {
         if let Backend::Kms(b) = self {

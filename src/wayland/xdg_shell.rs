@@ -58,6 +58,10 @@ impl XdgShellHandler for Reika {
         let Some(seat) = Seat::<Reika>::from_resource(&seat) else {
             return;
         };
+        if self.is_locked() {
+            surface.send_popup_done();
+            return;
+        }
         let kind = PopupKind::Xdg(surface);
         let Ok(root) = find_popup_root_surface(&kind) else {
             return;

@@ -6,6 +6,7 @@
 
 #![allow(dead_code)]
 
+pub mod lock;
 pub mod taskbar;
 
 use std::{
@@ -152,6 +153,8 @@ impl Fixture {
             // Frames show where things are, not where they are sliding to.
             animations: options.animations.or(Some(false)),
             cursor_path: options.cursor_path.or(Some(no_cursors)),
+            // Never a real locker.
+            locker: options.locker.or(Some(String::new())),
             theme: options.theme,
             theme_dir: Some(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/theme")),
             ..options
@@ -515,6 +518,15 @@ pub struct TestPopup {
 
 #[derive(Default)]
 pub struct ClientState {
+    pub lock: lock::LockEvents,
+    /// Selections offered (`wl_data_device.selection`).
+    pub selections: u32,
+    /// Keys held (evdev codes) at the last `wl_keyboard.enter`.
+    pub enter_keys: Vec<u32>,
+    /// Depressed modifiers, latest.
+    pub modifiers: u32,
+    /// Pointer buttons: (code, pressed).
+    pub buttons: Vec<(u32, bool)>,
     pub wlr_windows: Vec<taskbar::WlrWindow>,
     pub wlr_finished: bool,
     pub ext_windows: Vec<taskbar::ExtWindow>,
@@ -1574,9 +1586,12 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for ClientState {
     ) {
         use wayland_client::Proxy;
         match event {
-            wl_keyboard::Event::Enter { surface, .. } => {
-                state.keyboard_focus = Some(surface.id().protocol_id())
+            wl_keyboard::Event::Enter { surface, keys, .. } => {
+                state.keyboard_focus = Some(surface.id().protocol_id());
+                let keys = keys.as_chunks::<4>().0.iter();
+                state.enter_keys = keys.map(|k| u32::from_ne_bytes(*k)).collect();
             }
+            wl_keyboard::Event::Modifiers { mods_depressed, .. } => state.modifiers = mods_depressed,
             wl_keyboard::Event::Leave { .. } => state.keyboard_focus = None,
             wl_keyboard::Event::Key { key, state: s, .. } => state
                 .keys
@@ -1606,7 +1621,16 @@ impl Dispatch<wl_pointer::WlPointer, ()> for ClientState {
                 state.pointer_serial = serial;
             }
             wl_pointer::Event::Leave { .. } => state.pointer_focus = None,
-            wl_pointer::Event::Button { serial, .. } => state.pointer_serial = serial,
+            wl_pointer::Event::Button {
+                serial,
+                button,
+                state: s,
+                ..
+            } => {
+                state.pointer_serial = serial;
+                let pressed = s == WEnum::Value(wl_pointer::ButtonState::Pressed);
+                state.buttons.push((button, pressed));
+            }
             _ => {}
         }
     }

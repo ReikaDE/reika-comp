@@ -26,6 +26,7 @@ use smithay::{
     utils::{IsAlive, Logical, Point, Rectangle, SERIAL_COUNTER, Serial, Size},
 };
 
+pub(crate) use desktops::dismiss_popups;
 pub use desktops::{Desk, MAX_DESKS, Slide};
 pub use snap::{Snap, Zone};
 pub use stack::{Hit, Slot};
@@ -321,6 +322,11 @@ impl Reika {
             for layer in map.layers() {
                 layer.with_surfaces(|surface, states| apply(output, surface, states));
             }
+            if let Some(surface) = self.lock_surface(output) {
+                smithay::desktop::utils::with_surfaces_surface_tree(surface, |surface, states| {
+                    apply(output, surface, states)
+                });
+            }
         }
     }
 
@@ -404,6 +410,8 @@ impl Reika {
     pub fn set_theme(&mut self, theme: crate::theme::Theme) {
         tracing::info!(theme = theme.id, "theme");
         self.theme = theme;
+        // New elements: drawn again in the new color.
+        self.lock.edge = std::array::from_fn(|_| smithay::backend::renderer::element::Id::new());
         let style = crate::decoration::FrameStyle::from_theme(&self.theme);
         let all: Vec<ReikaWindow> = self
             .space
@@ -463,6 +471,15 @@ impl Reika {
     /// closes its menus, as Steam does).
     pub fn focus_window(&mut self, window: Option<&ReikaWindow>, serial: Serial) {
         if window.is_some_and(|w| w.is_override_redirect()) {
+            return;
+        }
+        if self.is_locked() {
+            // Unlocking focuses the first window in the order; new ones are
+            // next in Alt+Tab.
+            if let Some(window) = window.filter(|w| !self.focus_order.contains(w)) {
+                let at = self.focus_order.len().min(1);
+                self.focus_order.insert(at, window.clone());
+            }
             return;
         }
         let all = self.all_windows();
@@ -576,8 +593,12 @@ impl Reika {
     }
 
     /// Restores a minimized window or focuses and raises a mapped one,
-    /// showing its desktop first.
+    /// showing its desktop first. While locked, it is only marked urgent.
     pub fn activate(&mut self, window: &ReikaWindow) {
+        if self.is_locked() {
+            window.data().urgent = true;
+            return;
+        }
         let desk = self.window_desk(window);
         self.switch_desktop(desk);
         if self.minimized.contains(window) {
@@ -734,7 +755,7 @@ impl Reika {
         start: smithay::input::pointer::GrabStartData<Reika>,
         serial: Serial,
     ) {
-        let Some(initial) = self.space.element_location(window) else {
+        let Some(initial) = self.space.element_location(window).filter(|_| !self.is_locked()) else {
             return;
         };
         self.grab_cursor = Some(smithay::input::pointer::CursorIcon::Move);
@@ -759,7 +780,7 @@ impl Reika {
         start: smithay::input::pointer::GrabStartData<Reika>,
         serial: Serial,
     ) {
-        let Some(initial_loc) = self.space.element_location(window) else {
+        let Some(initial_loc) = self.space.element_location(window).filter(|_| !self.is_locked()) else {
             return;
         };
         let initial_size = window.client_geometry().size;
