@@ -163,9 +163,11 @@ impl Reika {
             })
             .cloned()
             .collect();
-        for window in tiled {
-            self.refit(&window);
-        }
+        self.keep_stacking(|state| {
+            for window in &tiled {
+                state.refit(window);
+            }
+        });
         self.needs_redraw = true;
     }
 

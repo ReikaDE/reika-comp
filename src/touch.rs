@@ -61,6 +61,7 @@ impl Reika {
         let Some(touch) = self.seat.get_touch() else {
             return;
         };
+        self.activity(true);
         let serial = SERIAL_COUNTER.next_serial();
         self.meta_tap = false;
         self.touch_points.insert(slot, pos);
@@ -95,6 +96,7 @@ impl Reika {
         let Some(touch) = self.seat.get_touch() else {
             return;
         };
+        self.activity(true);
         self.touch_points.insert(slot, pos);
         if self.touch_pointer == Some(slot) {
             self.pointer_motion_to(pos, time);
@@ -120,6 +122,7 @@ impl Reika {
         let Some(touch) = self.seat.get_touch() else {
             return;
         };
+        self.activity(false);
         self.touch_points.remove(&slot);
         if self.touch_pointer == Some(slot) {
             self.touch_pointer = None;

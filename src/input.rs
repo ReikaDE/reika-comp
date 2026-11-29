@@ -48,6 +48,7 @@ impl Reika {
                 self.pointer_motion_relative(event.delta(), event.delta_unaccel(), Event::time(&event));
             }
             InputEvent::PointerMotionAbsolute { event } => {
+                self.activity(true);
                 self.pointer_back();
                 let Some(output) = self.space.outputs().next().cloned() else {
                     return;
@@ -92,11 +93,15 @@ impl Reika {
             InputEvent::GesturePinchEnd { event } => self.pinch_end(event.cancelled(), Event::time(&event)),
             InputEvent::GestureHoldBegin { event } => self.hold_begin(event.fingers(), Event::time(&event)),
             InputEvent::GestureHoldEnd { event } => self.hold_end(event.cancelled(), Event::time(&event)),
+            InputEvent::SwitchToggle { .. } => self.activity(false),
             _ => {}
         }
     }
 
+    /// A key of a physical keyboard. One that wakes the outputs still goes
+    /// where it always does: it may be the first of a password.
     pub fn keyboard_key(&mut self, code: Keycode, state: KeyState, time: InputTime) {
+        self.activity(state == KeyState::Pressed);
         let keyboard = self.seat.get_keyboard().expect("keyboard");
         if std::mem::take(&mut self.virtual_keymap) {
             // A virtual keyboard typed with its own keymap: back to the configured one.
@@ -193,6 +198,13 @@ impl Reika {
     /// Runs a bound action; `held` are the modifiers held when it was pressed.
     pub fn run_action(&mut self, action: Action, held: Mods) {
         tracing::debug!(?action, "binding");
+        let changes = matches!(
+            action,
+            Action::Maximize | Action::Snap(_) | Action::Restore | Action::Fullscreen
+        );
+        if changes && let Some(window) = self.focused_window() {
+            self.forget_home(&window);
+        }
         match action {
             Action::Switch { backward, same_app } => {
                 if self.switcher.is_none() {
@@ -380,6 +392,7 @@ impl Reika {
     }
 
     pub fn pointer_button(&mut self, button: u32, state: ButtonState, time: InputTime) {
+        self.activity(state == ButtonState::Pressed);
         let serial = SERIAL_COUNTER.next_serial();
         let pointer = self.seat.get_pointer().expect("pointer");
         let pos = pointer.current_location();
@@ -419,6 +432,7 @@ impl Reika {
                                     && (pos - p).x.hypot((pos - p).y) < DOUBLE_CLICK_DISTANCE
                             });
                             if double {
+                                self.forget_home(&window);
                                 self.toggle_maximize(&window);
                             } else {
                                 self.last_title_press = Some((window.clone(), now, pos));
@@ -453,7 +467,10 @@ impl Reika {
             {
                 match part {
                     FramePart::Close => self.close(&window),
-                    FramePart::Maximize => self.toggle_maximize(&window),
+                    FramePart::Maximize => {
+                        self.forget_home(&window);
+                        self.toggle_maximize(&window)
+                    }
                     FramePart::Minimize => self.minimize(&window),
                     _ => {}
                 }
@@ -470,6 +487,7 @@ impl Reika {
                 .amount(axis)
                 .unwrap_or_else(|| v120.unwrap_or(0.0) * 15.0 / 120.0);
             if amount != 0.0 {
+                self.activity(true);
                 frame = frame.value(axis, amount);
                 if let Some(v120) = v120 {
                     frame = frame.v120(axis, v120 as i32);

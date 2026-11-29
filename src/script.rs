@@ -192,8 +192,14 @@ impl Reika {
         let now = InputTime::now;
         tracing::info!(?command, "script");
         match *command {
-            Command::Move(x, y) => self.pointer_motion_to((x, y).into(), now()),
+            // Like a mouse: the compositor also moves the pointer itself,
+            // which is not activity.
+            Command::Move(x, y) => {
+                self.activity(true);
+                self.pointer_motion_to((x, y).into(), now());
+            }
             Command::MoveBy(dx, dy) => {
+                self.activity(true);
                 let p = self.seat.get_pointer().expect("pointer").current_location();
                 self.pointer_motion_to((p.x + dx, p.y + dy).into(), now());
             }

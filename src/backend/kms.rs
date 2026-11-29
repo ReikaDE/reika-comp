@@ -107,6 +107,10 @@ struct Surface {
     pending: bool,
     /// Something changed since the last frame.
     dirty: bool,
+    /// Turned off: nothing is drawn.
+    off: bool,
+    /// Turned on, and no frame has been shown since.
+    waking: bool,
     /// A render is already scheduled.
     timer: Option<RegistrationToken>,
     /// The last frame was allowed to tear: the next renders as soon as
@@ -227,7 +231,7 @@ impl KmsBackend {
         let Some(device) = &mut self.device else { return };
         for (crtc, surface) in &mut device.surfaces {
             surface.dirty = true;
-            if !surface.pending && surface.timer.is_none() && self.active {
+            if !surface.pending && !surface.off && surface.timer.is_none() && self.active {
                 surface.timer = schedule(handle, *crtc, Duration::ZERO);
             }
         }
@@ -257,6 +261,31 @@ impl KmsBackend {
         surface.pending = false;
         surface.dirty = true;
         true
+    }
+
+    /// Turns an output off, or on with its next frame, which is drawn whole.
+    /// Not off while another virtual terminal is shown: the display is not
+    /// ours then.
+    pub fn set_power(&mut self, output: &Output, on: bool) -> bool {
+        if !on && (!self.active || !self.turn_off(output)) {
+            return false;
+        }
+        let surfaces = self.device.iter_mut().flat_map(|d| d.surfaces.values_mut());
+        let Some(surface) = surfaces.into_iter().find(|s| &s.output == output) else {
+            return false;
+        };
+        surface.off = !on;
+        surface.waking = on;
+        surface.dirty = true;
+        surface.drm_output.reset_buffers();
+        true
+    }
+
+    pub fn is_waking(&self) -> bool {
+        self.device
+            .iter()
+            .flat_map(|d| d.surfaces.values())
+            .any(|s| s.waking)
     }
 
     /// Ctrl+Alt+F*n*.
@@ -412,6 +441,9 @@ pub fn init(
                 tracing::error!("activating the display again: {e}");
             }
             b.schedule_redraw(&handle);
+            // Someone switched back. The other terminal turned every output
+            // on, so ours are, too.
+            state.activity(true);
         }
     })?;
 
@@ -539,10 +571,17 @@ fn device_added(state: &mut Reika, node: DrmNode, path: &Path) {
 }
 
 fn device_changed(state: &mut Reika, node: DrmNode) {
+    let device = kms(state).and_then(|b| b.device.as_ref());
+    if device.is_some_and(|d| d.node == node) {
+        state.update_outputs();
+    }
+}
+
+/// Looks at the connections again, and sets every output up. Not while one
+/// is off (`Reika::update_outputs`).
+pub fn rescan(state: &mut Reika) {
     let Some(b) = kms(state) else { return };
-    let Some(device) = b.device.as_mut().filter(|d| d.node == node) else {
-        return;
-    };
+    let Some(device) = b.device.as_mut() else { return };
     match device.scanner.scan_connectors(device.manager.device()) {
         Ok(result) => {
             for event in result {
@@ -637,7 +676,7 @@ fn monitor_of(drm: &impl smithay::reexports::drm::control::Device, connector: &c
 /// Sets up every connected output as the settings say: which are used, at
 /// what mode, scale, position, and VRR policy. Runs on every device change
 /// and when the settings change.
-pub fn reconfigure(state: &mut Reika) {
+fn reconfigure(state: &mut Reika) {
     let rules = state.settings.outputs.clone();
     let Some(b) = kms(state) else { return };
     let Some(device) = b.device.as_mut() else { return };
@@ -831,6 +870,8 @@ fn ensure_surface(
             global,
             pending: false,
             dirty: true,
+            off: false,
+            waking: false,
             timer: None,
             tearing: false,
             frames: 0,
@@ -1017,12 +1058,15 @@ fn vblank(state: &mut Reika, crtc: crtc::Handle) {
     };
     let mut shown = None;
     match surface.drm_output.frame_submitted() {
-        Ok(Some(drawn)) => shown = Some((surface.output.clone(), drawn)),
+        Ok(Some(drawn)) => {
+            surface.waking = false;
+            shown = Some((surface.output.clone(), drawn));
+        }
         Ok(None) => {}
         Err(e) => tracing::warn!(output = surface.output.name(), "frame: {e:?}"),
     }
     surface.pending = false;
-    if surface.dirty && surface.timer.is_none() {
+    if surface.dirty && !surface.off && surface.timer.is_none() {
         // Render 60 % into the next refresh: clients draw in the first part.
         // A tearing output renders at once: that is the point of tearing.
         let refresh = WlMode::from(surface.mode).refresh.max(1000);
@@ -1058,7 +1102,7 @@ fn render_one(state: &mut Reika, b: &mut KmsBackend, crtc: crtc::Handle) {
         return;
     };
     let clear = render::clear_color(state, &surface.output);
-    if surface.pending || !surface.dirty {
+    if surface.pending || surface.off || !surface.dirty {
         return;
     }
     surface.dirty = false;

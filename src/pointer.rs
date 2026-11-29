@@ -68,6 +68,9 @@ impl Reika {
         delta_unaccel: Point<f64, Logical>,
         time: InputTime,
     ) {
+        if delta != Point::default() || delta_unaccel != Point::default() {
+            self.activity(true);
+        }
         self.pointer_back();
         let pointer = self.seat.get_pointer().expect("pointer");
         let pos = pointer.current_location();
@@ -187,6 +190,7 @@ impl Reika {
     }
 
     pub fn swipe_begin(&mut self, fingers: u32, time: InputTime) {
+        self.activity(true);
         let swipe = self.settings.gestures.desktop_swipe;
         let pointer = self.seat.get_pointer().expect("pointer");
         if swipe > 0 && fingers == swipe && !self.is_locked() {
@@ -206,6 +210,7 @@ impl Reika {
     }
 
     pub fn swipe_update(&mut self, delta: Point<f64, Logical>, time: InputTime) {
+        self.activity(true);
         match &mut self.gesture {
             Some(Gesture::Desktops(moved)) => *moved += delta,
             Some(Gesture::Swipe) => {
@@ -244,6 +249,7 @@ impl Reika {
     }
 
     pub fn pinch_begin(&mut self, fingers: u32, time: InputTime) {
+        self.activity(true);
         self.gesture = Some(Gesture::Pinch);
         let pointer = self.seat.get_pointer().expect("pointer");
         let serial = SERIAL_COUNTER.next_serial();
@@ -258,6 +264,7 @@ impl Reika {
     }
 
     pub fn pinch_update(&mut self, delta: Point<f64, Logical>, scale: f64, rotation: f64, time: InputTime) {
+        self.activity(true);
         if self.gesture == Some(Gesture::Pinch) {
             let pointer = self.seat.get_pointer().expect("pointer");
             pointer.gesture_pinch_update(
@@ -288,6 +295,7 @@ impl Reika {
     }
 
     pub fn hold_begin(&mut self, fingers: u32, time: InputTime) {
+        self.activity(true);
         self.gesture = Some(Gesture::Hold);
         let pointer = self.seat.get_pointer().expect("pointer");
         let serial = SERIAL_COUNTER.next_serial();

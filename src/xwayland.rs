@@ -351,12 +351,18 @@ impl XwmHandler for Reika {
 
     fn maximize_request(&mut self, _xwm: XwmId, x: X11Surface) {
         if let Some(window) = self.x11_window(&x) {
+            if !x.is_maximized() {
+                self.forget_home(&window);
+            }
             self.maximize(&window);
         }
     }
 
     fn unmaximize_request(&mut self, _xwm: XwmId, x: X11Surface) {
         if let Some(window) = self.x11_window(&x) {
+            if x.is_maximized() {
+                self.forget_home(&window);
+            }
             self.unmaximize(&window);
         }
     }

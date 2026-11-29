@@ -259,11 +259,7 @@ impl crate::state::Reika {
 
     /// Applies the output settings again (they changed).
     pub fn reconfigure_outputs(&mut self) {
-        match self.backend {
-            crate::backend::Backend::Kms(_) => crate::backend::kms::reconfigure(self),
-            crate::backend::Backend::Headless(_) => crate::backend::headless::reconfigure(self),
-            _ => {}
-        }
+        self.update_outputs();
     }
 }
 

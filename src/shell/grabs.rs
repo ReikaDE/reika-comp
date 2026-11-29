@@ -167,6 +167,9 @@ impl PointerGrab<Reika> for MoveGrab {
             delta = event.location - self.start.location;
         }
         let loc = (self.initial_loc.to_f64() + delta).to_i32_round();
+        if delta != Point::default() {
+            data.forget_home(&self.window);
+        }
         data.place(&self.window.clone(), loc);
         // Screen edges and corners preview a snap (not before a maximized
         // window has come out).
@@ -250,6 +253,7 @@ impl PointerGrab<Reika> for ResizeGrab {
         let size = Size::from((clamp(w, min.w, max.w), clamp(h, min.h, max.h)));
         if size != self.last_size {
             self.last_size = size;
+            data.forget_home(&self.window);
             self.window.set_pending_size(Some(size));
             self.window.send_configure();
             if self.window.x11().is_some() {

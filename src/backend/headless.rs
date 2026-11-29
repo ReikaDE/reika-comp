@@ -101,6 +101,12 @@ struct HeadlessOutput {
     rendered: bool,
     /// Turned off until its next frame.
     off: bool,
+    /// Turned off until it is turned on.
+    asleep: bool,
+    /// Whether the (virtual) monitor is plugged in.
+    connected: bool,
+    /// Frames drawn.
+    frames: u64,
 }
 
 pub struct HeadlessBackend {
@@ -138,8 +144,33 @@ impl HeadlessBackend {
         o.map(|o| (o.off, o.rendered) = (true, false)).is_some()
     }
 
+    pub fn set_power(&mut self, output: &Output, on: bool) -> bool {
+        let Some(o) = self.outputs.iter_mut().find(|o| &o.output == output) else {
+            return false;
+        };
+        (o.asleep, o.rendered) = (!on, false);
+        if !on && let Ok(mut target) = self.renderer.bind(&mut o.target) {
+            // What it showed is gone, as on a monitor. Not with the output's
+            // own tracker, which would take this for a frame.
+            let mut tracker = OutputDamageTracker::new(o.size, 1.0, Transform::Normal);
+            let (none, black): (&[render::OutputRenderElement], _) = (&[], [0.0, 0.0, 0.0, 1.0]);
+            if let Err(e) = tracker.render_output(&mut self.renderer, &mut target, 0, none, black) {
+                tracing::warn!(output = output.name(), "clearing: {e:?}");
+            }
+        }
+        true
+    }
+
+    /// Frames an output has drawn.
+    pub fn frames(&self, name: &str) -> u64 {
+        let output = self.outputs.iter().find(|o| o.output.name() == name);
+        output.map_or(0, |o| o.frames)
+    }
+
     pub fn is_off(&self, name: &str) -> bool {
-        self.outputs.iter().any(|o| o.output.name() == name && o.off)
+        self.outputs
+            .iter()
+            .any(|o| o.output.name() == name && (o.off || o.asleep))
     }
 
     pub fn renderer(&mut self) -> &mut GlesRenderer {
@@ -262,10 +293,15 @@ pub fn init(state: &mut Reika, specs: &[OutputSpec]) -> Result<(), Box<dyn std::
             size: (spec.width, spec.height),
             rendered: false,
             off: false,
+            asleep: false,
+            connected: true,
+            frames: 0,
         });
     }
     state.backend = Backend::Headless(Box::new(HeadlessBackend { renderer, outputs }));
-    if !state.settings.outputs.is_empty() {
+    if state.settings.outputs.is_empty() {
+        state.outputs_changed();
+    } else {
         reconfigure(state);
     }
     Ok(())
@@ -298,6 +334,7 @@ pub fn reconfigure(state: &mut Reika) {
         })
         .collect();
     let specs: Vec<OutputSpec> = b.outputs.iter().map(|o| o.spec.clone()).collect();
+    let connected: Vec<bool> = b.outputs.iter().map(|o| o.connected).collect();
     let outputs: Vec<Output> = b.outputs.iter().map(|o| o.output.clone()).collect();
     let mut resolved = resolve(&monitors, &state.settings.outputs);
     let explicit = |i: usize| {
@@ -310,6 +347,7 @@ pub fn reconfigure(state: &mut Reika) {
             > 0
     };
     for (i, r) in resolved.iter_mut().enumerate() {
+        r.enabled &= connected[i];
         if !explicit(i) {
             r.scale = specs[i].scale;
         }
@@ -369,7 +407,19 @@ fn set_bit_depth(state: &mut Reika, output: &Output, bits: u8) {
     state.set_output_color(output, color);
 }
 
-/// Takes an output away, as unplugging a monitor does (tests).
+/// Plugs a virtual monitor in or out (tests). As on the hardware, it waits
+/// while an output is off.
+pub fn set_connected(state: &mut Reika, name: &str, connected: bool) {
+    let Backend::Headless(b) = &mut state.backend else {
+        return;
+    };
+    for o in b.outputs.iter_mut().filter(|o| o.output.name() == name) {
+        o.connected = connected;
+    }
+    state.update_outputs();
+}
+
+/// Takes an output away for good, at once (tests).
 pub fn remove_output(state: &mut Reika, name: &str) {
     let Backend::Headless(b) = &mut state.backend else {
         return;
@@ -392,7 +442,7 @@ pub fn render(state: &mut Reika) {
     let Backend::Headless(mut b) = std::mem::replace(&mut state.backend, Backend::None) else {
         return;
     };
-    for o in &mut b.outputs {
+    for o in b.outputs.iter_mut().filter(|o| !o.asleep) {
         let drawn = state.lock_generation();
         let clear = render::clear_color(state, &o.output);
         let elements = render::output_elements(state, &mut b.renderer, &o.output);
@@ -411,6 +461,7 @@ pub fn render(state: &mut Reika) {
             Ok(()) => {
                 o.rendered = true;
                 o.off = false;
+                o.frames += 1;
                 state.lock_frame_shown(&o.output, drawn);
                 render::send_frames(state, &o.output);
             }

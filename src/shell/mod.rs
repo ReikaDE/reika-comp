@@ -14,6 +14,7 @@
 
 mod desktops;
 pub mod grabs;
+mod homes;
 mod snap;
 mod stack;
 pub(crate) mod window;
@@ -28,6 +29,7 @@ use smithay::{
 
 pub(crate) use desktops::dismiss_popups;
 pub use desktops::{Desk, MAX_DESKS, Slide};
+pub use homes::{Home, Layout};
 pub use snap::{Snap, Zone};
 pub use stack::{Hit, Slot};
 pub use window::{
@@ -151,12 +153,18 @@ impl Reika {
     /// output's usable area, cascaded past windows already there, raised and
     /// focused.
     pub fn map_window(&mut self, window: ReikaWindow) {
-        self.unmapped.retain(|w| w != &window);
-        window.data().desk = self.desks[self.current_desk].id;
         let Some(output) = self.active_output() else {
-            tracing::warn!("no output to map a window on");
+            // Every monitor may have dropped out: `outputs_changed` maps it.
+            if !std::mem::replace(&mut window.data().waiting, true) {
+                tracing::info!(title = window.title(), "no output; the window waits for one");
+            }
+            if !self.unmapped.contains(&window) {
+                self.unmapped.push(window);
+            }
             return;
         };
+        self.unmapped.retain(|w| w != &window);
+        window.data().desk = self.desks[self.current_desk].id;
         let area = self.work_area(&output);
         let rule = self.rule_for(&window);
         if let Some([w, h]) = rule.size {
@@ -240,60 +248,6 @@ impl Reika {
             }
         }
         self.focus_window(Some(&window), SERIAL_COUNTER.next_serial());
-    }
-
-    /// After outputs came or went: windows left off every output go to the
-    /// first one (an unplugged monitor's windows stay reachable), maximized,
-    /// snapped, and fullscreen ones are fitted to where they are now, and
-    /// the pointer is kept on an output.
-    pub fn outputs_changed(&mut self) {
-        let Some(first) = self.space.outputs().next().cloned() else {
-            return;
-        };
-        let area = self.work_area(&first);
-        let on_output = |space: &smithay::desktop::Space<ReikaWindow>, rect: Rectangle<i32, Logical>| {
-            let center = rect.loc.to_f64() + rect.size.to_f64().downscale(2.0).to_point();
-            space.output_under(center).next().is_some()
-        };
-        let shown: Vec<ReikaWindow> = self.space.elements().cloned().collect();
-        for window in &shown {
-            let Some(geo) = self.space.element_geometry(window) else {
-                continue;
-            };
-            if !on_output(&self.space, geo) {
-                self.place(window, clamp_to_area(geo.loc, geo.size, area));
-            }
-        }
-        let size_of = |w: &ReikaWindow| SpaceElement::geometry(w).size;
-        for d in 0..self.desks.len() {
-            for i in 0..self.desks[d].hidden.len() {
-                let (window, loc) = self.desks[d].hidden[i].clone();
-                if !on_output(&self.space, Rectangle::new(loc, size_of(&window))) {
-                    self.desks[d].hidden[i].1 = clamp_to_area(loc, size_of(&window), area);
-                }
-            }
-        }
-        for window in self.minimized.clone() {
-            let at = window.data().minimized_at;
-            if let Some(loc) = at
-                && !on_output(&self.space, Rectangle::new(loc, size_of(&window)))
-            {
-                window.data().minimized_at = Some(clamp_to_area(loc, size_of(&window), area));
-            }
-        }
-        for window in shown {
-            if window.is_fullscreen() {
-                self.fullscreen(&window, None);
-            } else {
-                self.refit(&window);
-            }
-        }
-        let pointer = self.seat.get_pointer().expect("pointer").current_location();
-        let clamped = crate::pointer::clamp_to_outputs(self, pointer);
-        if clamped != pointer {
-            self.pointer_motion_to(clamped, smithay::backend::input::InputTime::now());
-        }
-        self.needs_redraw = true;
     }
 
     /// Tells every Wayland surface the scale of the output it is mostly on
@@ -629,10 +583,13 @@ impl Reika {
     }
 
     fn maximize_unsaved(&mut self, window: &ReikaWindow) {
-        let Some(output) = self.window_output(window) else {
-            return;
-        };
-        let area = self.work_area(&output);
+        if let Some(output) = self.window_output(window) {
+            self.maximize_on(window, &output);
+        }
+    }
+
+    fn maximize_on(&mut self, window: &ReikaWindow, output: &Output) {
+        let area = self.work_area(output);
         let extra = frame_extra(window.has_frame(), window.titlebar_height());
         window.data().snap = None;
         snap::set_tiled(window, &[]);

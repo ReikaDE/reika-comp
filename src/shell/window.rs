@@ -114,6 +114,10 @@ pub struct WindowData {
     pub restore: Option<Restore>,
     /// Frame location when minimized, so restore puts it back there.
     pub minimized_at: Option<Point<i32, Logical>>,
+    /// Where it goes when the output it had to leave comes back.
+    pub home: Option<super::Home>,
+    /// Ready to be mapped, as soon as there is an output.
+    pub waiting: bool,
     pub resize: Option<Resize>,
     /// Client size asked of an X11 window, applied by `Reika::place`.
     pub x11_size: Option<Size<i32, Logical>>,

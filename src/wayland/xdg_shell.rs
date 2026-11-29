@@ -128,7 +128,14 @@ impl XdgShellHandler for Reika {
 
     fn maximize_request(&mut self, surface: ToplevelSurface) {
         match self.find_window(surface.wl_surface()) {
-            Some(window) if !self.unmapped.contains(&window) => self.maximize(&window),
+            Some(window) if !self.unmapped.contains(&window) => {
+                // Probably its own button. Some ask again after a change of
+                // outputs, which is none.
+                if !window.pending_has(xdg_toplevel::State::Maximized) {
+                    self.forget_home(&window);
+                }
+                self.maximize(&window)
+            }
             _ => {
                 // Before mapping: remembered in the pending state, applied at map time.
                 surface.with_pending_state(|s| s.states.set(xdg_toplevel::State::Maximized));
@@ -138,6 +145,9 @@ impl XdgShellHandler for Reika {
 
     fn unmaximize_request(&mut self, surface: ToplevelSurface) {
         if let Some(window) = self.find_window(surface.wl_surface()) {
+            if window.pending_has(xdg_toplevel::State::Maximized) {
+                self.forget_home(&window);
+            }
             self.unmaximize(&window);
         }
     }

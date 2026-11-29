@@ -68,6 +68,8 @@ pub struct Reika {
 
     // Window management.
     pub space: Space<ReikaWindow>,
+    /// The outputs when `outputs_changed` last ran.
+    pub layout: crate::shell::Layout,
     pub popups: PopupManager,
     /// Toplevels that have not committed a buffer yet; mapped on their first buffer.
     pub unmapped: Vec<ReikaWindow>,
@@ -79,6 +81,8 @@ pub struct Reika {
     pub workspaces: crate::wayland::workspace::WorkspaceState,
     pub window_lists: crate::wayland::window_list::WindowListState,
     pub lock: crate::lock::LockState,
+    pub idle: crate::idle::IdleState,
+    pub power: crate::power::PowerState,
     /// A desktop switch being animated.
     pub slide: Option<crate::shell::Slide>,
     /// The window being moved by the pointer, and where letting go would snap it.
@@ -285,6 +289,7 @@ impl Reika {
             )
             .expect("display source");
 
+        let idle = crate::idle::IdleState::new(&dh, loop_handle.clone());
         let mut state = Reika {
             display_handle: dh,
             loop_handle,
@@ -302,6 +307,7 @@ impl Reika {
             meta_tap: false,
             switch_mods: Default::default(),
             space: Space::default(),
+            layout: Vec::new(),
             popups: PopupManager::default(),
             unmapped: Vec::new(),
             minimized: Vec::new(),
@@ -311,6 +317,8 @@ impl Reika {
             workspaces: crate::wayland::workspace::WorkspaceState::new(&dh_for_xwayland),
             window_lists: crate::wayland::window_list::WindowListState::new(&dh_for_xwayland),
             lock: crate::lock::LockState::new(&dh_for_xwayland),
+            idle,
+            power: crate::power::PowerState::new(&dh_for_xwayland),
             slide: None,
             moving: None,
             snap_preview: None,
@@ -413,7 +421,9 @@ impl Reika {
         for desk in &mut self.desks {
             desk.hidden.retain(|(w, _)| w.alive());
         }
+        self.refresh_power();
         self.refresh_lock();
+        self.refresh_idle();
         self.refresh_workspaces();
         self.refresh_window_lists();
         if self.needs_redraw {

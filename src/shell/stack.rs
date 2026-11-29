@@ -56,14 +56,16 @@ impl Reika {
         if self.is_locked() {
             return false;
         }
-        let Some(geo) = self.space.output_geometry(output) else {
-            return false;
-        };
+        self.top_window(output).is_some_and(|w| w.is_fullscreen())
+    }
+
+    /// The top window on an output.
+    pub fn top_window(&self, output: &Output) -> Option<&ReikaWindow> {
+        let geo = self.space.output_geometry(output)?;
         self.space
             .elements()
             .rev()
             .find(|w| self.space.element_geometry(w).is_some_and(|g| g.overlaps(geo)))
-            .is_some_and(|w| w.is_fullscreen())
     }
 
     /// Whether the top window on an output is fullscreen and asks to tear.
@@ -71,13 +73,7 @@ impl Reika {
         if !self.settings.windows.tearing || self.is_locked() {
             return false;
         }
-        let Some(geo) = self.space.output_geometry(output) else {
-            return false;
-        };
-        self.space
-            .elements()
-            .rev()
-            .find(|w| self.space.element_geometry(w).is_some_and(|g| g.overlaps(geo)))
+        self.top_window(output)
             .filter(|w| w.is_fullscreen())
             .and_then(|w| w.wl_surface())
             .is_some_and(|s| crate::wayland::tearing::wants_tearing(&s))

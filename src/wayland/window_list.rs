@@ -232,6 +232,16 @@ impl Reika {
         let shown = self.space.elements().any(|w| w == window);
         let maximized = window.pending_has(State::Maximized);
         let fullscreen = window.pending_has(State::Fullscreen);
+        let changes = match request {
+            Request::SetMaximized => !maximized,
+            Request::UnsetMaximized => maximized,
+            Request::SetFullscreen { .. } => true,
+            Request::UnsetFullscreen => fullscreen,
+            _ => false,
+        };
+        if shown && changes {
+            self.forget_home(window);
+        }
         match request {
             Request::Activate { .. } => {
                 window.data().urgent = false;

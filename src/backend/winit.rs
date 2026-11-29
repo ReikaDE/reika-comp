@@ -25,9 +25,16 @@ pub struct WinitBackend {
     graphics: WinitGraphicsBackend<GlesRenderer>,
     output: Output,
     damage_tracker: OutputDamageTracker,
+    /// Turned off: the window is black.
+    off: bool,
 }
 
 impl WinitBackend {
+    pub fn set_power(&mut self, on: bool) {
+        self.off = !on;
+        self.schedule_redraw();
+    }
+
     pub fn schedule_redraw(&mut self) {
         self.graphics.window().request_redraw();
     }
@@ -99,7 +106,10 @@ pub fn init(
         graphics,
         output,
         damage_tracker,
+        off: false,
     }));
+
+    state.outputs_changed();
 
     event_loop
         .handle()
@@ -115,7 +125,7 @@ pub fn init(
                     None,
                     None,
                 );
-                state.needs_redraw = true;
+                state.outputs_changed();
             }
             WinitEvent::Input(event) => state.process_input_event(event),
             WinitEvent::Redraw => redraw(state),
@@ -178,8 +188,12 @@ fn redraw(state: &mut Reika) {
 
     let size = b.graphics.window_size();
     let drawn = state.lock_generation();
-    let elements = render::output_elements(state, b.graphics.renderer(), &b.output);
-    let clear = render::clear_color(state, &b.output);
+    let (elements, clear) = if b.off {
+        (Vec::new(), [0.0, 0.0, 0.0, 1.0])
+    } else {
+        let elements = render::output_elements(state, b.graphics.renderer(), &b.output);
+        (elements, render::clear_color(state, &b.output))
+    };
     let result = match b.graphics.bind() {
         // The winit surface cannot report its buffer age before binding
         // (EGL_BAD_SURFACE), so the nested backend redraws whole frames.
@@ -201,7 +215,9 @@ fn redraw(state: &mut Reika) {
                 let scale = b.output.current_scale().fractional_scale();
                 capture(b.graphics.renderer(), &elements, size, scale, clear, &path);
             }
-            render::send_frames(state, &b.output);
+            if !b.off {
+                render::send_frames(state, &b.output);
+            }
         }
         Err(e) => tracing::warn!("rendering: {e}"),
     }

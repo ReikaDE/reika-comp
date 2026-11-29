@@ -87,6 +87,28 @@ impl Backend {
         }
     }
 
+    /// Turns an output off until it is turned on, or on. An output that is
+    /// turned on is drawn whole. Whether that worked.
+    pub fn set_power(&mut self, output: &smithay::output::Output, on: bool) -> bool {
+        match self {
+            Backend::Kms(b) => b.set_power(output, on),
+            Backend::Headless(b) => b.set_power(output, on),
+            Backend::Winit(b) => {
+                b.set_power(on);
+                true
+            }
+            Backend::None => false,
+        }
+    }
+
+    /// Whether an output that was turned on has shown no frame yet.
+    pub fn is_waking(&self) -> bool {
+        match self {
+            Backend::Kms(b) => b.is_waking(),
+            _ => false,
+        }
+    }
+
     /// Ctrl+Alt+F*n*: only on the console.
     pub fn change_vt(&mut self, vt: i32) {
         if let Backend::Kms(b) = self {
