@@ -84,6 +84,13 @@ impl Reika {
     /// show there later: everything that moves a window goes through here,
     /// so that programs' requests never show one.
     pub fn set_window_location(&mut self, window: &ReikaWindow, loc: Point<i32, Logical>) {
+        // Wherever it goes now, it does not go there later.
+        let left = window.data().leaving.take().is_some();
+        let keeps_restore = window.pending_has(xdg_toplevel::State::Maximized)
+            || window.pending_has(xdg_toplevel::State::Fullscreen);
+        if left && !keeps_restore {
+            window.data().restore = None;
+        }
         if self.minimized.contains(window) {
             window.data().minimized_at = Some(loc);
             return;
@@ -324,9 +331,38 @@ impl Reika {
         self.needs_redraw = true;
     }
 
+    /// For a window that is still fullscreen, until its program answers: it
+    /// goes to `loc` then, and keeps its restore geometry until then.
+    /// Moved at once, it would reach other outputs while it is as large as
+    /// its own, and turn VRR on there. False if it can move now: X11
+    /// windows are not fullscreen any more, and hidden ones are not seen
+    /// (and may not answer before they are shown).
+    fn place_when_left(&mut self, window: &ReikaWindow, loc: Point<i32, Logical>) -> bool {
+        let waits =
+            window.xdg().is_some() && window.is_fullscreen() && self.space.elements().any(|w| w == window);
+        if waits {
+            self.raise(window);
+            window.data().leaving = Some(loc);
+        }
+        waits
+    }
+
+    /// Moves a window that waits for its program's answer. Like any answer,
+    /// this does not raise it.
+    pub fn finish_leaving(&mut self, window: &ReikaWindow) {
+        let leaving = window.data().leaving;
+        if let Some(loc) = leaving {
+            self.keep_stacking(|state| state.place(window, loc));
+        }
+    }
+
     /// Moves a window to `loc`, drawn sliding there from where it was
     /// (140 ms; moves and snaps animate, `Snap and tiling` in the design).
+    /// One that is still fullscreen moves later, and does not slide.
     pub fn place_animated(&mut self, window: &ReikaWindow, loc: Point<i32, Logical>) {
+        if self.place_when_left(window, loc) {
+            return;
+        }
         let old = self.space.element_location(window);
         self.place(window, loc);
         let Some(old) = old.filter(|o| *o != loc && self.animations()) else {
@@ -491,6 +527,7 @@ impl Reika {
     }
 
     pub fn minimize(&mut self, window: &ReikaWindow) {
+        self.finish_leaving(window);
         let Some(loc) = self.space.element_location(window) else {
             return;
         };
@@ -598,7 +635,8 @@ impl Reika {
 
     fn maximize_on(&mut self, window: &ReikaWindow, output: &Output) {
         let area = self.work_area(output);
-        let extra = frame_extra(window.has_frame(), window.titlebar_height());
+        // It may still be fullscreen, and have its frame only after that.
+        let extra = frame_extra(window.has_frame_otherwise(), window.titlebar_height());
         window.data().snap = None;
         snap::set_tiled(window, &[]);
         window.set_pending_state(xdg_toplevel::State::Maximized, true);
@@ -660,7 +698,8 @@ impl Reika {
     }
 
     pub fn unfullscreen(&mut self, window: &ReikaWindow) {
-        let restore = window.data().restore.take();
+        // Kept until the window moves: it may be asked for again before.
+        let restore = window.data().restore;
         if let Some(t) = window.xdg() {
             t.with_pending_state(|state| state.fullscreen_output = None);
         }
@@ -669,18 +708,23 @@ impl Reika {
         let maximized = window.pending_has(xdg_toplevel::State::Maximized);
         window.send_configure();
         if maximized {
-            window.data().restore = restore;
             self.maximize(window);
-        } else if let Some(restore) = restore {
+        } else if let Some(restore) = restore
+            && !self.place_when_left(window, restore.loc)
+        {
+            window.data().restore = None;
             self.place(window, restore.loc);
         }
         self.needs_redraw = true;
     }
 
-    /// Keeps the frame's top-left in place when a client resizes itself, and
+    /// Moves a window that has left fullscreen to its place. Keeps the frame's top-left in place when a client resizes itself, and
     /// the opposite edge in place during an interactive resize from the top
     /// or left. Called on every toplevel commit.
     pub fn window_committed(&mut self, window: &ReikaWindow) {
+        if window.data().leaving.is_some() && !window.is_fullscreen() {
+            self.finish_leaving(window);
+        }
         let Some(loc) = self.space.element_location(window) else {
             return;
         };

@@ -112,6 +112,9 @@ pub fn ease_out(p: f64) -> f64 {
 #[derive(Debug, Default)]
 pub struct WindowData {
     pub restore: Option<Restore>,
+    /// Where it goes when its program answers that it is not fullscreen
+    /// any more (`Reika::place_when_left`).
+    pub leaving: Option<Point<i32, Logical>>,
     /// Frame location when minimized, so restore puts it back there.
     pub minimized_at: Option<Point<i32, Logical>>,
     /// Where it goes when the output it had to leave comes back.
@@ -322,9 +325,11 @@ impl ReikaWindow {
     /// asked for server-side through the KDE protocol). X11: by Motif hints,
     /// unless the window is override-redirect. Never while fullscreen.
     pub fn has_frame(&self) -> bool {
-        if self.is_fullscreen() {
-            return false;
-        }
+        !self.is_fullscreen() && self.has_frame_otherwise()
+    }
+
+    /// Whether it has a frame when it is not fullscreen, also while it is.
+    pub fn has_frame_otherwise(&self) -> bool {
         if let Some(x) = self.x11() {
             return !x.is_override_redirect() && !x.is_decorated();
         }

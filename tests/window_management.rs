@@ -255,6 +255,8 @@ fn fullscreen_before_mapping_covers_one_output() {
                 w.toplevel.unset_fullscreen();
                 f.roundtrip(&mut c);
                 assert_eq!(c.last_configure(&w).size, (400, 300), "{case}");
+                c.ack_and_draw(&w, None, BLUE);
+                f.roundtrip(&mut c);
                 let ((x, y), frame) = ((759, 374), f.frame_location(&w).unwrap());
                 assert_eq!((frame.x, frame.y), (x, y), "{case}");
             }

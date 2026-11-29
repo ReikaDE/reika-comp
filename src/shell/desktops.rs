@@ -177,6 +177,9 @@ impl Reika {
         if pointer.is_grabbed() {
             pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), InputTime::now());
         }
+        for window in self.space.elements().cloned().collect::<Vec<_>>() {
+            self.finish_leaving(&window);
+        }
         let shown: Vec<(ReikaWindow, Point<i32, Logical>)> = self
             .space
             .elements()
@@ -227,6 +230,7 @@ impl Reika {
             return;
         }
         let loc = if from == self.current_desk {
+            self.finish_leaving(window);
             let Some(loc) = self.space.element_location(window) else {
                 return;
             };

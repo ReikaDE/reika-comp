@@ -336,7 +336,8 @@ fn unmaximizing_a_fullscreen_window_keeps_it_fullscreen() {
     assert_eq!(c.last_configure(&a).size, (1280, 800));
     draw(&mut f, &mut c, &a);
     f.state.unfullscreen(&wa);
-    f.state.after_round();
+    f.roundtrip(&mut c);
+    draw(&mut f, &mut c, &a);
     assert_eq!(f.frame_location(&a), before);
 }
 

@@ -94,6 +94,8 @@ impl Reika {
     }
 
     fn rehome(&mut self, window: &ReikaWindow, old: &Layout, new: &Layout) {
+        // Its output may be gone or elsewhere now: it does not wait there.
+        self.finish_leaving(window);
         let Some(loc) = self.window_location(window) else {
             return;
         };
@@ -178,6 +180,7 @@ impl Reika {
         }
         if special {
             self.fit(window, &to);
+            self.finish_leaving(window);
         } else if target != loc {
             self.place(window, target);
         }
