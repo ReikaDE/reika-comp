@@ -16,8 +16,12 @@ use smithay::{
     wayland::dmabuf::DmabufFeedbackBuilder,
 };
 
-use super::Backend;
-use crate::{render, state::Reika};
+use super::{Backend, modes::ModeInfo};
+use crate::{
+    outputs::{Monitor, OutputRule},
+    render,
+    state::Reika,
+};
 
 const REFRESH: i32 = 60_000;
 
@@ -25,6 +29,8 @@ pub struct WinitBackend {
     graphics: WinitGraphicsBackend<GlesRenderer>,
     output: Output,
     damage_tracker: OutputDamageTracker,
+    /// The scale without one in the layout or the settings.
+    scale: f64,
     /// Turned off: the window is black.
     off: bool,
 }
@@ -110,10 +116,11 @@ pub fn init(
         graphics,
         output,
         damage_tracker,
+        scale,
         off: false,
     }));
 
-    state.outputs_changed();
+    state.configure_outputs();
 
     event_loop
         .handle()
@@ -129,7 +136,7 @@ pub fn init(
                     None,
                     None,
                 );
-                state.outputs_changed();
+                state.configure_outputs();
             }
             WinitEvent::Input(event) => state.process_input_event(event),
             WinitEvent::Redraw => redraw(state),
@@ -137,6 +144,40 @@ pub fn init(
             WinitEvent::Focus(_) => {}
         })?;
     Ok(())
+}
+
+/// Places the output. Its only mode is the window's size, and it is always
+/// enabled.
+pub fn set_up(state: &mut Reika) -> bool {
+    let Backend::Winit(b) = &state.backend else {
+        return true;
+    };
+    let output = b.output.clone();
+    let mode = output.current_mode().unwrap_or(Mode {
+        size: (0, 0).into(),
+        refresh: REFRESH,
+    });
+    let monitor = Monitor {
+        connector: output.name(),
+        make: "Reika".into(),
+        model: "Nested".into(),
+        modes: vec![ModeInfo {
+            width: mode.size.w as u16,
+            height: mode.size.h as u16,
+            refresh: mode.refresh as u32,
+            preferred: true,
+        }],
+        ..Monitor::default()
+    };
+    let scale = OutputRule {
+        matches: output.name(),
+        scale: Some(b.scale),
+        ..OutputRule::default()
+    };
+    let plan = state.plan_outputs(vec![monitor], vec![scale]);
+    let position = plan.positions[0].unwrap_or_default();
+    state.place_outputs(&[(output, plan.resolved[0].scale, position)]);
+    true
 }
 
 /// Development screenshot: renders the frame's elements again into an

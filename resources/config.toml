@@ -37,7 +37,15 @@ rules = []
 # them (patterns with * and ?). When several entries match, later ones win
 # key by key. Without an entry, a monitor gets its preferred resolution at
 # its highest refresh rate and a scale from its pixel density, placed left
-# to right in connector order. For example:
+# to right in connector order.
+#
+# Programs with the "outputs" privilege (such as wlr-randr) can change the
+# mode, scale, position, and variable refresh rate, and turn monitors on and
+# off. That is saved for each set of connected monitors, in
+# ~/.local/state/reika/comp/displays.toml, which is not for editing. Keys
+# that are set here win, and cannot be changed that way.
+#
+# For example:
 #
 # [[outputs]]
 # match = "eDP-1"

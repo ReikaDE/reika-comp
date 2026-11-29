@@ -34,11 +34,16 @@ pub fn init() -> Option<PathBuf> {
 }
 
 fn log_path() -> Option<PathBuf> {
+    Some(state_dir()?.join("comp.log"))
+}
+
+/// `$XDG_STATE_HOME/reika`, else `~/.local/state/reika`.
+pub fn state_dir() -> Option<PathBuf> {
     let env = |name: &str| {
         std::env::var_os(name)
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
     };
     let state = env("XDG_STATE_HOME").or_else(|| env("HOME").map(|h| h.join(".local/state")))?;
-    Some(state.join("reika/comp.log"))
+    Some(state.join("reika"))
 }

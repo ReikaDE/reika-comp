@@ -84,6 +84,8 @@ pub struct Reika {
     pub idle: crate::idle::IdleState,
     pub power: crate::power::PowerState,
     pub capture: crate::capture::CaptureState,
+    pub displays: crate::displays::Displays,
+    pub output_management: crate::wayland::output_management::OutputManagementState,
     /// A desktop switch being animated.
     pub slide: Option<crate::shell::Slide>,
     /// The window being moved by the pointer, and where letting go would snap it.
@@ -183,6 +185,8 @@ pub struct Options {
     /// Every client outside a sandbox has every privilege (development;
     /// not a setting, so it cannot stay on by accident).
     pub privilege_all: bool,
+    /// Where display layouts are saved; `None`: nowhere (nested, tests).
+    pub displays: Option<std::path::PathBuf>,
     /// How long outputs are held after waking, not the default (tests).
     pub settle: Option<std::time::Duration>,
     /// The command that locks the session, over the settings (tests).
@@ -323,6 +327,10 @@ impl Reika {
             idle,
             power: crate::power::PowerState::new(&dh_for_xwayland),
             capture: crate::capture::CaptureState::new(&dh_for_xwayland),
+            displays: crate::displays::Displays::load(options.displays.clone()),
+            output_management: crate::wayland::output_management::OutputManagementState::new(
+                &dh_for_xwayland,
+            ),
             slide: None,
             moving: None,
             snap_preview: None,
@@ -428,6 +436,7 @@ impl Reika {
         self.refresh_power();
         self.refresh_lock();
         self.refresh_idle();
+        self.refresh_output_management();
         self.refresh_workspaces();
         self.refresh_window_lists();
         if self.needs_redraw {

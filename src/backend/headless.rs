@@ -26,8 +26,8 @@ use smithay::{
     utils::{Logical, Point, Rectangle, Transform},
 };
 
-use super::Backend;
-use crate::{color, render, state::Reika};
+use super::{Backend, modes::ModeInfo};
+use crate::{color, outputs::Monitor, render, state::Reika};
 
 /// A virtual output: `WIDTHxHEIGHT[@HZ][*SCALE][+X,Y]`, for example `1920x1080@60*1.5`.
 #[derive(Debug, Clone, PartialEq)]
@@ -105,6 +105,10 @@ struct HeadlessOutput {
     asleep: bool,
     /// Whether the (virtual) monitor is plugged in.
     connected: bool,
+    /// What the (virtual) monitor says it is, and its modes.
+    monitor: Monitor,
+    /// Every change of its mode, and turning it on, fails.
+    failing: bool,
     /// The monitor offers only other modes than the one in use.
     starting: bool,
     /// Kept while its monitor is gone.
@@ -307,6 +311,9 @@ fn renderer() -> Result<GlesRenderer, Box<dyn std::error::Error>> {
 pub fn init(state: &mut Reika, specs: &[OutputSpec]) -> Result<(), Box<dyn std::error::Error>> {
     let mut renderer = renderer()?;
     let mut outputs = Vec::new();
+    // If one has a position, those without keep their place, too.
+    // (Otherwise, the layout would put them after the one that has.)
+    let any_placed = specs.iter().any(|s| s.position.is_some());
     let mut next_x = 0;
     for (i, spec) in specs.iter().enumerate() {
         let output = Output::new(
@@ -339,8 +346,24 @@ pub fn init(state: &mut Reika, specs: &[OutputSpec]) -> Result<(), Box<dyn std::
             renderer.create_buffer(Fourcc::Abgr8888, (spec.width, spec.height).into())?;
         // Follows the output's scale when the settings change it.
         let damage_tracker = OutputDamageTracker::from_output(&output);
+        let monitor = Monitor {
+            connector: output.name(),
+            make: "Reika".into(),
+            model: "Headless".into(),
+            modes: vec![ModeInfo {
+                width: spec.width as u16,
+                height: spec.height as u16,
+                refresh: mode.refresh as u32,
+                preferred: true,
+            }],
+            vrr_capable: true,
+            ..Monitor::default()
+        };
         outputs.push(HeadlessOutput {
-            spec: spec.clone(),
+            spec: OutputSpec {
+                position: any_placed.then_some(position),
+                ..spec.clone()
+            },
             output,
             damage_tracker,
             target,
@@ -349,6 +372,8 @@ pub fn init(state: &mut Reika, specs: &[OutputSpec]) -> Result<(), Box<dyn std::
             off: false,
             asleep: false,
             connected: true,
+            monitor,
+            failing: false,
             starting: false,
             held: false,
             frames: 0,
@@ -369,79 +394,97 @@ pub fn init(state: &mut Reika, specs: &[OutputSpec]) -> Result<(), Box<dyn std::
         dmabufs,
         taken: false,
     }));
-    if state.settings.outputs.is_empty() {
-        state.outputs_changed();
-    } else {
-        reconfigure(state);
-    }
+    state.configure_outputs();
     Ok(())
 }
 
-/// The output settings for virtual outputs: whether each is used, its
-/// scale, and its position (`[[outputs]]` matching `HEADLESS-n`). Without a
-/// scale or position there, the output keeps its spec's. Modes stay.
-pub fn reconfigure(state: &mut Reika) {
-    use crate::outputs::{Monitor, layout, resolve};
+/// Sets up the connected virtual monitors by the plan, as the KMS backend
+/// does. Without a scale or position in the layout or the settings, an
+/// output keeps its spec's.
+pub fn set_up(state: &mut Reika) -> bool {
+    use crate::outputs::OutputRule;
     let Backend::Headless(b) = &state.backend else {
-        return;
+        return true;
     };
-    let monitors: Vec<Monitor> = b
+    let connected: Vec<(Output, Monitor, bool)> = b
         .outputs
         .iter()
-        .map(|o| Monitor {
-            connector: o.output.name(),
-            make: "Reika".into(),
-            model: "Headless".into(),
-            serial: String::new(),
-            modes: vec![crate::backend::modes::ModeInfo {
-                width: o.spec.width as u16,
-                height: o.spec.height as u16,
-                refresh: o.spec.refresh_hz as u32 * 1000,
-                preferred: true,
-            }],
-            width_mm: 0,
-            internal: false,
-        })
+        .filter(|o| o.connected)
+        .map(|o| (o.output.clone(), o.monitor.clone(), o.failing))
         .collect();
-    let specs: Vec<OutputSpec> = b.outputs.iter().map(|o| o.spec.clone()).collect();
-    let connected: Vec<bool> = b.outputs.iter().map(|o| o.connected).collect();
-    let outputs: Vec<Output> = b.outputs.iter().map(|o| o.output.clone()).collect();
-    let mut resolved = resolve(&monitors, &state.settings.outputs);
-    let explicit = |i: usize| {
-        state
-            .settings
-            .outputs
-            .iter()
-            .filter(|r| r.scale.is_some() && crate::config::glob(&r.matches, &monitors[i].connector))
-            .count()
-            > 0
-    };
-    for (i, r) in resolved.iter_mut().enumerate() {
-        r.enabled &= connected[i];
-        if !explicit(i) {
-            r.scale = specs[i].scale;
-        }
-        if r.position.is_none() {
-            r.position = specs[i].position;
+    let specs = b.outputs.iter().map(|o| OutputRule {
+        matches: o.output.name(),
+        scale: Some(o.spec.scale),
+        position: o.spec.position.map(|p| [p.x, p.y]),
+        ..OutputRule::default()
+    });
+    let specs = specs.collect();
+    let all: Vec<Output> = b.outputs.iter().map(|o| o.output.clone()).collect();
+    let monitors = connected.iter().map(|c| c.1.clone()).collect();
+    let plan = state.plan_outputs(monitors, specs);
+
+    let mut wanted = Vec::new();
+    for (i, (output, monitor, failing)) in connected.iter().enumerate() {
+        if let (Some(position), Some(mode)) = (plan.positions[i], plan.resolved[i].mode) {
+            wanted.push((output, monitor.modes[mode], position, &plan.resolved[i], failing));
         }
     }
-    // Bit depth: the target is made again at the new format.
-    for (output, r) in outputs.iter().zip(&resolved) {
-        set_bit_depth(state, output, r.bit_depth);
+    for output in all.iter().filter(|o| !wanted.iter().any(|w| w.0 == *o)) {
+        // As if unplugged, but kept for turning on again.
+        output.leave_all();
+        state.space.unmap_output(output);
     }
-    let positions = layout(&monitors, &resolved);
     let mut placed = Vec::new();
-    for (i, output) in outputs.iter().enumerate() {
-        match positions[i] {
-            Some(position) => placed.push((output.clone(), resolved[i].scale, position)),
-            None => {
-                // Turned off: as if unplugged, but kept for turning on again.
-                output.leave_all();
-                state.space.unmap_output(output);
+    let mut worked = true;
+    for (output, mode, position, resolved, failing) in wanted {
+        let mode = Mode {
+            size: (i32::from(mode.width), i32::from(mode.height)).into(),
+            refresh: mode.refresh as i32,
+        };
+        let used = state.space.outputs().any(|o| o == output);
+        let changes = !used || output.current_mode() != Some(mode);
+        if changes && (*failing || !set_mode(state, output, mode)) {
+            worked = false;
+            if plan.strict {
+                break;
+            }
+            if !used {
+                continue;
+            }
+        }
+        // Bit depth: the target is made again at the new format.
+        set_bit_depth(state, output, resolved.bit_depth);
+        placed.push((output.clone(), resolved.scale, position));
+    }
+    if plan.strict && !worked {
+        return false;
+    }
+    state.place_outputs(&placed);
+    true
+}
+
+/// Switches a virtual monitor to a mode. Whether that worked.
+fn set_mode(state: &mut Reika, output: &Output, mode: Mode) -> bool {
+    let Backend::Headless(b) = &mut state.backend else {
+        return false;
+    };
+    let Some(o) = b.outputs.iter_mut().find(|o| &o.output == output) else {
+        return false;
+    };
+    let size = (mode.size.w, mode.size.h);
+    if size != o.size {
+        use smithay::backend::renderer::Texture;
+        let format = o.target.format().unwrap_or(Fourcc::Abgr8888);
+        match b.renderer.create_buffer(format, size.into()) {
+            Ok(target) => (o.target, o.size, o.rendered) = (target, size, false),
+            Err(e) => {
+                tracing::warn!(output = output.name(), "target: {e:?}");
+                return false;
             }
         }
     }
-    state.place_outputs(&placed);
+    output.change_current_state(Some(mode), None, None, None);
+    true
 }
 
 /// Draws an output into an 8-bit or 10-bit target.
@@ -489,6 +532,26 @@ pub fn set_connected(state: &mut Reika, name: &str, connected: bool) {
     state.update_outputs();
 }
 
+/// Changes what a virtual monitor says it is (tests). Nothing hears of it
+/// before the next change.
+pub fn change_monitor(state: &mut Reika, name: &str, change: impl FnOnce(&mut Monitor)) {
+    if let Backend::Headless(b) = &mut state.backend
+        && let Some(o) = b.outputs.iter_mut().find(|o| o.output.name() == name)
+    {
+        change(&mut o.monitor);
+    }
+}
+
+/// Makes changes of a virtual monitor's mode, and turning it on, fail, or
+/// work again (tests).
+pub fn set_failing(state: &mut Reika, name: &str, failing: bool) {
+    if let Backend::Headless(b) = &mut state.backend {
+        for o in b.outputs.iter_mut().filter(|o| o.output.name() == name) {
+            o.failing = failing;
+        }
+    }
+}
+
 /// Makes a connected virtual monitor offer only other modes, as some do at
 /// first (tests).
 pub fn set_starting(state: &mut Reika, name: &str, starting: bool) {
@@ -512,7 +575,7 @@ pub fn set_taken(state: &mut Reika, taken: bool) {
     }
 }
 
-/// No longer holds an output; `reconfigure` takes it away if its monitor is
+/// No longer holds an output; `set_up` takes it away if its monitor is
 /// gone.
 pub fn release_held(state: &mut Reika, output: &Output) {
     if let Backend::Headless(b) = &mut state.backend {

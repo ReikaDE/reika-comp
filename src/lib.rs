@@ -9,6 +9,7 @@ pub mod color;
 pub mod config;
 pub mod cursor;
 pub mod decoration;
+pub mod displays;
 pub mod focus;
 pub mod idle;
 pub mod input;

@@ -8,6 +8,7 @@ mod compositor;
 mod decoration;
 mod input_method;
 mod layer;
+pub mod output_management;
 mod seat;
 pub mod tearing;
 pub mod window_list;

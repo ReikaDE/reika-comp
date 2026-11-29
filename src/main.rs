@@ -91,7 +91,7 @@ fn parse_args() -> Result<Args, String> {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args = match parse_args() {
+    let mut args = match parse_args() {
         Ok(args) => args,
         Err(e) => {
             eprintln!("reika-comp: {e}\n\n{USAGE}");
@@ -101,6 +101,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let log = logging::init();
     tracing::info!(version = env!("CARGO_PKG_VERSION"), log = ?log, "reika-comp starting");
     limits::raise();
+
+    let nested = std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_some();
+    let backend = args
+        .backend
+        .clone()
+        .unwrap_or_else(|| if nested { "winit" } else { "kms" }.into());
+    // Only for real monitors.
+    if backend == "kms" {
+        args.options.displays = reika_comp::displays::default_path();
+    }
 
     let mut event_loop: EventLoop<'static, Reika> = EventLoop::try_new()?;
     signals::init(&event_loop.handle())?;
@@ -112,12 +122,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &args.options,
     );
 
-    let nested = std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_some();
-    let backend = args
-        .backend
-        .as_deref()
-        .unwrap_or(if nested { "winit" } else { "kms" });
-    match backend {
+    match backend.as_str() {
         "winit" => {
             let scale = std::env::var("REIKA_SCALE")
                 .ok()

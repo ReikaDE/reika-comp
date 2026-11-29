@@ -12,7 +12,7 @@
 //! architecture's "per hardware setup", as KScreen keeps it). Every matching
 //! entry applies, later ones key by key.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use smithay::utils::{Logical, Point, Size};
 
 use crate::{backend::modes::ModeInfo, config::glob};
@@ -33,7 +33,7 @@ pub struct OutputRule {
 }
 
 /// Variable refresh rate policy.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Vrr {
     #[default]
@@ -44,15 +44,18 @@ pub enum Vrr {
 }
 
 /// A connected monitor, as the rules see it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Monitor {
     pub connector: String,
     pub make: String,
     pub model: String,
     pub serial: String,
     pub modes: Vec<ModeInfo>,
-    /// Physical width, millimeters (0: unknown).
+    /// Physical size, millimeters (0: unknown).
     pub width_mm: u32,
+    pub height_mm: u32,
+    /// It can vary its refresh rate.
+    pub vrr_capable: bool,
     /// A laptop panel (eDP, LVDS, DSI).
     pub internal: bool,
 }
@@ -89,6 +92,25 @@ pub struct Resolved {
 /// Bit depths an output can be set to.
 pub const BIT_DEPTHS: [u8; 2] = [8, 10];
 
+/// Scales an output can have.
+pub const SCALES: std::ops::RangeInclusive<f64> = 0.25..=4.0;
+
+/// To the 1/120 steps of `wp_fractional_scale_v1`.
+pub fn round_scale(scale: f64) -> f64 {
+    (scale * 120.0).round() / 120.0
+}
+
+/// The rules for a monitor while these are connected, in order.
+pub fn matching<'a>(
+    monitors: &'a [Monitor],
+    monitor: &'a Monitor,
+    rules: &'a [OutputRule],
+) -> impl Iterator<Item = &'a OutputRule> {
+    rules
+        .iter()
+        .filter(|r| monitor.matches(&r.matches) && in_setup(monitors, r.setup.as_deref()))
+}
+
 /// Applies every matching rule to every monitor, in order.
 pub fn resolve(monitors: &[Monitor], rules: &[OutputRule]) -> Vec<Resolved> {
     monitors
@@ -101,10 +123,7 @@ pub fn resolve(monitors: &[Monitor], rules: &[OutputRule]) -> Vec<Resolved> {
             let mut vrr = None;
             let mut color_mode = None;
             let mut bit_depth = None;
-            for rule in rules
-                .iter()
-                .filter(|r| m.matches(&r.matches) && in_setup(monitors, r.setup.as_deref()))
-            {
+            for rule in matching(monitors, m, rules) {
                 enabled = rule.enabled.or(enabled);
                 mode = rule.mode.clone().or(mode);
                 scale = rule.scale.or(scale);
@@ -138,7 +157,7 @@ pub fn resolve(monitors: &[Monitor], rules: &[OutputRule]) -> Vec<Resolved> {
             let mode = chosen.or_else(|| crate::backend::modes::choose_mode(&m.modes));
             let width = mode.map_or(0, |i| m.modes[i].width);
             let scale = match scale {
-                Some(s) if (0.25..=4.0).contains(&s) => (s * 120.0).round() / 120.0,
+                Some(s) if SCALES.contains(&s) => round_scale(s),
                 Some(s) => {
                     tracing::warn!(
                         output = m.connector,
@@ -283,7 +302,7 @@ mod tests {
                 })
                 .collect(),
             width_mm: 610,
-            internal: false,
+            ..Monitor::default()
         }
     }
 

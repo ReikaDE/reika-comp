@@ -84,7 +84,7 @@ use smithay_drm_extras::{
 
 use super::{Backend, modes::ModeInfo};
 use crate::{
-    outputs::{Monitor, Vrr, layout, resolve},
+    outputs::{Monitor, Vrr},
     render::{self, OutputRenderElement},
     state::Reika,
 };
@@ -750,7 +750,7 @@ pub fn rescan(state: &mut Reika) -> bool {
     }
     // Every change checks every connected output again: the kernel may list
     // the preferred mode only after it reported the connection (previous attempt).
-    reconfigure(state);
+    state.configure_outputs();
     true
 }
 
@@ -772,6 +772,7 @@ fn device_removed(state: &mut Reika, node: DrmNode) {
         handle.remove(device.token);
     }
     tracing::warn!(%node, "the primary GPU went away");
+    state.forget_monitors();
     state.place_outputs(&[]);
 }
 
@@ -806,6 +807,8 @@ fn monitor_of(drm: &impl smithay::reexports::drm::control::Device, connector: &c
         serial: info.as_ref().and_then(|i| i.serial()).unwrap_or_default(),
         modes: mode_infos(connector),
         width_mm: connector.size().map_or(0, |s| s.0),
+        height_mm: connector.size().map_or(0, |s| s.1),
+        vrr_capable: property_value(drm, connector.handle(), "vrr_capable").is_some_and(|v| v != 0),
         internal: matches!(
             connector.interface(),
             connector::Interface::EmbeddedDisplayPort
@@ -815,13 +818,15 @@ fn monitor_of(drm: &impl smithay::reexports::drm::control::Device, connector: &c
     }
 }
 
-/// Sets up every connected output as the settings say: which are used, at
-/// what mode, scale, position, and VRR policy. Runs on every device change
-/// and when the settings change.
-fn reconfigure(state: &mut Reika) {
-    let rules = state.settings.outputs.clone();
-    let Some(b) = kms(state) else { return };
-    let Some(device) = b.device.as_mut() else { return };
+/// Sets up every connected output by the plan: which are used, at what
+/// mode, scale, position, and VRR policy. Runs on every device change and
+/// when the settings or the layout change. False if the plan is strict and
+/// one does not work; none is placed then.
+pub fn set_up(state: &mut Reika) -> bool {
+    let Some(b) = kms(state) else { return true };
+    let Some(device) = b.device.as_mut() else {
+        return true;
+    };
     let drm = device.manager.device();
     let connected: Vec<(connector::Info, crtc::Handle, Monitor)> = device
         .scanner
@@ -839,18 +844,19 @@ fn reconfigure(state: &mut Reika) {
         .map(|(info, crtc)| (info.clone(), crtc, monitor_of(drm, info)))
         .collect();
     let monitors: Vec<Monitor> = connected.iter().map(|c| c.2.clone()).collect();
-    let resolved = resolve(&monitors, &rules);
-    let positions = layout(&monitors, &resolved);
+    let plan = state.plan_outputs(monitors, Vec::new());
+    let (resolved, positions) = (&plan.resolved, &plan.positions);
 
     let wanted: Vec<crtc::Handle> = connected
         .iter()
-        .zip(&resolved)
+        .zip(resolved)
         .filter(|(_, r)| r.enabled && r.mode.is_some())
         .map(|((_, crtc, _), _)| *crtc)
         .collect();
-    let stale: Vec<crtc::Handle> = device
-        .surfaces
-        .keys()
+    let surfaces = kms(state).and_then(|b| b.device.as_ref()).map(|d| &d.surfaces);
+    let stale: Vec<crtc::Handle> = surfaces
+        .into_iter()
+        .flat_map(|s| s.keys())
         .filter(|c| !wanted.contains(c))
         .copied()
         .collect();
@@ -859,6 +865,7 @@ fn reconfigure(state: &mut Reika) {
     }
 
     let mut placed = Vec::new();
+    let mut worked = true;
     for (i, (info, crtc, monitor)) in connected.iter().enumerate() {
         let r = &resolved[i];
         let Some(mode) = r.mode.filter(|_| r.enabled).map(|m| info.modes()[m]) else {
@@ -870,9 +877,17 @@ fn reconfigure(state: &mut Reika) {
             }
             continue;
         };
-        let Some(output) = ensure_surface(state, info, *crtc, mode, monitor) else {
+        let Some((output, mode_set)) = ensure_surface(state, info, *crtc, mode, monitor) else {
+            worked = false;
+            if plan.strict {
+                break;
+            }
             continue;
         };
+        worked &= mode_set;
+        if plan.strict && !worked {
+            break;
+        }
         if let Some(surface) = kms(state)
             .and_then(|b| b.device.as_mut())
             .and_then(|d| d.surfaces.get_mut(crtc))
@@ -907,44 +922,55 @@ fn reconfigure(state: &mut Reika) {
         );
         placed.push((output, r.scale, position));
     }
+    if plan.strict && !worked {
+        return false;
+    }
     state.place_outputs(&placed);
     let handle = state.loop_handle.clone();
     if let Some(b) = kms(state) {
         b.schedule_redraw(&handle);
     }
+    true
 }
 
-/// The output on a CRTC at a mode: set up, or switched to the mode.
+/// The output on a CRTC at a mode: set up, or switched to the mode. Also
+/// whether it is at that mode; `None` if there is no output.
 fn ensure_surface(
     state: &mut Reika,
     connector: &connector::Info,
     crtc: crtc::Handle,
     mode: smithay::reexports::drm::control::Mode,
     monitor: &Monitor,
-) -> Option<Output> {
+) -> Option<(Output, bool)> {
     let dh = state.display_handle.clone();
     let b = kms(state)?;
     let device = b.device.as_mut()?;
     let wl_mode = WlMode::from(mode);
     if let Some(surface) = device.surfaces.get_mut(&crtc) {
         if surface.mode != mode {
-            match surface.drm_output.use_mode::<_, OutputRenderElement>(
+            let result = surface.drm_output.use_mode::<_, OutputRenderElement>(
                 mode,
                 &mut device.renderer,
                 &DrmOutputRenderElements::default(),
-            ) {
-                Ok(()) => {
-                    surface.output.set_preferred(wl_mode);
-                    surface
-                        .output
-                        .change_current_state(Some(wl_mode), None, None, None);
-                    surface.mode = mode;
-                    tracing::info!(output = monitor.connector, "mode changed");
-                }
-                Err(e) => tracing::warn!(output = monitor.connector, "changing the mode: {e}"),
+            );
+            if let Err(e) = &result {
+                tracing::warn!(output = monitor.connector, "changing the mode: {e}");
             }
+            // The result does not say which mode is used now: Smithay only
+            // passes some errors on, and may fail after it took the mode.
+            let used = surface.drm_output.with_compositor(|c| c.pending_mode());
+            if used != surface.mode {
+                let wl_mode = WlMode::from(used);
+                surface.output.set_preferred(wl_mode);
+                surface
+                    .output
+                    .change_current_state(Some(wl_mode), None, None, None);
+                surface.mode = used;
+                tracing::info!(output = monitor.connector, "mode changed");
+            }
+            return Some((surface.output.clone(), result.is_ok() && used == mode));
         }
-        return Some(surface.output.clone());
+        return Some((surface.output.clone(), true));
     }
 
     let (width_mm, height_mm) = connector.size().unwrap_or((0, 0));
@@ -1025,7 +1051,7 @@ fn ensure_surface(
             bit_depth_wanted: 0,
         },
     );
-    Some(output)
+    Some((output, true))
 }
 
 /// Scans an output out at the bit depth the settings ask for, or at 8 bits

@@ -7,6 +7,7 @@
 #![allow(dead_code)]
 
 pub mod capture;
+pub mod displays;
 pub mod lock;
 pub mod power;
 pub mod taskbar;
@@ -521,6 +522,10 @@ pub struct TestPopup {
 #[derive(Default)]
 pub struct ClientState {
     pub capture: capture::CaptureEvents,
+    pub displays: displays::DisplayEvents,
+    pub display_manager: Option<
+        wayland_protocols_wlr::output_management::v1::client::zwlr_output_manager_v1::ZwlrOutputManagerV1,
+    >,
     pub lock: lock::LockEvents,
     pub power: power::PowerEvents,
     /// Selections offered (`wl_data_device.selection`).

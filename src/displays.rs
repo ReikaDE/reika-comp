@@ -1,0 +1,598 @@
+// SPDX-FileCopyrightText: 2026 ReikaDE contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Display layouts that programs apply (`wayland::output_management`):
+//! checking them, applying them, and keeping them.
+//!
+//! - **Order:** the backend's defaults, then the saved layout for exactly
+//!   the connected monitors, then `[[outputs]]`, key by key. A layout that
+//!   would change a key that `[[outputs]]` sets is refused: it would seem to
+//!   work, and then change back.
+//! - **All or nothing:** everything is checked first. Then the backend sets
+//!   up every output. Only if all of them worked are they placed, and do
+//!   windows move. Otherwise the earlier layout is set up again, with its
+//!   windows as they were.
+//! - **Saved layouts** are in one file, which only the compositor writes. A
+//!   file that cannot be used is left as it is, and nothing is saved. A
+//!   saved layout that cannot be set up, or that would leave no output on,
+//!   is kept, but not used until other monitors are connected, or until
+//!   another layout is applied.
+//! - **A monitor** is known by its make, model, and serial number. Its
+//!   connector counts, too, if these are unknown, or the same for another
+//!   connected monitor (two MPG 271QX both say serial 0x01010101).
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use smithay::{
+    output::Output,
+    utils::{Logical, Point},
+};
+
+use crate::{
+    backend::{Backend, headless, kms, modes::ModeInfo, winit},
+    outputs::{Monitor, OutputRule, Resolved, SCALES, Vrr, layout, matching, resolve, round_scale},
+    state::Reika,
+};
+
+const VERSION: i64 = 1;
+
+/// Positions are within this of 0: X11 has 16 bits, and nothing overflows.
+const MAX_POSITION: i32 = 32_767;
+
+/// What tells a monitor from the others that are connected.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct MonitorId {
+    make: String,
+    model: String,
+    serial: String,
+    /// Only if the others do not tell it apart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    connector: Option<String>,
+}
+
+/// A monitor in a saved layout. A key that is not there has its default.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+struct SavedMonitor {
+    #[serde(flatten)]
+    id: MonitorId,
+    enabled: Option<bool>,
+    mode: Option<String>,
+    scale: Option<f64>,
+    position: Option<[i32; 2]>,
+    vrr: Option<Vrr>,
+}
+
+/// The layout for one set of monitors, disabled ones included.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct SavedLayout {
+    monitors: Vec<SavedMonitor>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct SavedFile {
+    version: i64,
+    #[serde(default)]
+    layouts: Vec<SavedLayout>,
+}
+
+/// What a program asks of a monitor. What it does not mention stays.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Change {
+    pub enabled: bool,
+    pub mode: Option<ModeInfo>,
+    pub position: Option<Point<i32, Logical>>,
+    pub scale: Option<f64>,
+    pub vrr: Option<bool>,
+    /// Something that is not supported.
+    pub unsupported: Option<&'static str>,
+}
+
+/// A connected monitor as it is now, enabled or not.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Head {
+    pub monitor: Monitor,
+    pub enabled: bool,
+    pub vrr: bool,
+    /// These are only there while it is enabled.
+    pub mode: Option<ModeInfo>,
+    pub position: Option<Point<i32, Logical>>,
+    pub scale: Option<f64>,
+}
+
+/// What a backend sets up.
+pub struct Plan {
+    pub resolved: Vec<Resolved>,
+    /// `None`: not enabled.
+    pub positions: Vec<Option<Point<i32, Logical>>>,
+    /// If an output cannot be set up, none is placed.
+    pub strict: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct Displays {
+    /// Where layouts are saved. `None`: nowhere.
+    path: Option<PathBuf>,
+    saved: Vec<SavedLayout>,
+    /// The file cannot be used, and is not written to.
+    unusable: bool,
+    /// A layout being applied, in place of the saved one.
+    trial: Option<SavedLayout>,
+    /// The saved layout for these monitors does not work.
+    ignored: Option<Vec<MonitorId>>,
+    /// The last plan used a saved layout.
+    uses_saved: bool,
+    /// What the last plan was made from, and what it gave each monitor.
+    monitors: Vec<Monitor>,
+    defaults: Vec<OutputRule>,
+    resolved: Vec<Resolved>,
+}
+
+/// `$XDG_STATE_HOME/reika/comp/displays.toml`.
+pub fn default_path() -> Option<PathBuf> {
+    Some(crate::logging::state_dir()?.join("comp/displays.toml"))
+}
+
+impl Displays {
+    pub fn load(path: Option<PathBuf>) -> Displays {
+        let mut displays = Displays {
+            path,
+            ..Displays::default()
+        };
+        let Some(path) = &displays.path else {
+            return displays;
+        };
+        match read(path) {
+            Ok(saved) => displays.saved = saved,
+            Err(e) => {
+                tracing::error!(
+                    "saved display layouts: {}: {e}; they are not used, and the file is left as it is",
+                    path.display()
+                );
+                displays.unusable = true;
+            }
+        }
+        displays
+    }
+
+    fn saved_for(&self, ids: &[MonitorId]) -> Option<&SavedLayout> {
+        let set = sorted(ids);
+        self.saved.iter().find(|layout| layout.set() == set)
+    }
+
+    /// Keeps a layout in place of the one for the same monitors.
+    fn save(&mut self, layout: SavedLayout) {
+        let set = layout.set();
+        self.saved.retain(|l| l.set() != set);
+        self.saved.push(layout);
+        self.ignored = None;
+        let Some(path) = &self.path else { return };
+        if self.unusable {
+            tracing::warn!(
+                "the display layout is not saved: {} cannot be used",
+                path.display()
+            );
+            return;
+        }
+        let file = SavedFile {
+            version: VERSION,
+            layouts: self.saved.clone(),
+        };
+        let written = toml::to_string(&file)
+            .map_err(|e| e.to_string())
+            .and_then(|text| reika_config::write_atomic(path, &text).map_err(|e| e.to_string()));
+        if let Err(e) = written {
+            tracing::error!("saving the display layout: {}: {e}", path.display());
+        }
+    }
+}
+
+impl SavedLayout {
+    fn set(&self) -> Vec<MonitorId> {
+        let ids: Vec<MonitorId> = self.monitors.iter().map(|m| m.id.clone()).collect();
+        sorted(&ids)
+    }
+
+    /// As settings for the connected monitors, by connector.
+    fn rules(&self, monitors: &[Monitor]) -> Vec<OutputRule> {
+        let ids = identify(monitors);
+        let rule = |(monitor, id): (&Monitor, &MonitorId)| {
+            let saved = self.monitors.iter().find(|s| s.id == *id)?;
+            Some(OutputRule {
+                matches: monitor.connector.clone(),
+                enabled: saved.enabled,
+                mode: saved.mode.clone(),
+                scale: saved.scale,
+                position: saved.position,
+                vrr: saved.vrr,
+                ..OutputRule::default()
+            })
+        };
+        monitors.iter().zip(&ids).filter_map(rule).collect()
+    }
+}
+
+fn sorted(ids: &[MonitorId]) -> Vec<MonitorId> {
+    let mut ids = ids.to_vec();
+    ids.sort();
+    ids
+}
+
+/// No file: no layouts.
+fn read(path: &Path) -> Result<Vec<SavedLayout>, String> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.to_string()),
+    };
+    // The version first: a newer file may look different.
+    let table: toml::Table = toml::from_str(&text).map_err(|e| e.to_string())?;
+    match table.get("version").and_then(toml::Value::as_integer) {
+        Some(VERSION) => {}
+        Some(v) => return Err(format!("version {v}, and only {VERSION} is known")),
+        None => return Err("it has no version".into()),
+    }
+    let file: SavedFile = toml::from_str(&text).map_err(|e| e.to_string())?;
+    for monitor in file.layouts.iter().flat_map(|l| &l.monitors) {
+        if monitor.scale.is_some_and(|s| !SCALES.contains(&s)) {
+            return Err(format!("{}: a scale out of range", monitor.id.model));
+        }
+        if monitor
+            .position
+            .is_some_and(|[x, y]| !valid_position((x, y).into()))
+        {
+            return Err(format!("{}: a position out of range", monitor.id.model));
+        }
+    }
+    Ok(file.layouts)
+}
+
+fn valid_position(p: Point<i32, Logical>) -> bool {
+    let range = -MAX_POSITION..=MAX_POSITION;
+    range.contains(&p.x) && range.contains(&p.y)
+}
+
+fn identify(monitors: &[Monitor]) -> Vec<MonitorId> {
+    let key = |m: &Monitor| (m.make.clone(), m.model.clone(), m.serial.clone());
+    let id = |m: &Monitor| {
+        let alike = monitors.iter().filter(|other| key(other) == key(m)).count() > 1;
+        MonitorId {
+            make: m.make.clone(),
+            model: m.model.clone(),
+            serial: m.serial.clone(),
+            connector: (alike || m.model == "Unknown").then(|| m.connector.clone()),
+        }
+    };
+    monitors.iter().map(id).collect()
+}
+
+fn same_mode(a: &ModeInfo, b: &ModeInfo) -> bool {
+    (a.width, a.height, a.refresh) == (b.width, b.height, b.refresh)
+}
+
+/// As `outputs::find_mode` reads it, with every digit.
+fn mode_text(mode: &ModeInfo) -> String {
+    let (hz, mhz) = (mode.refresh / 1000, mode.refresh % 1000);
+    format!("{}x{}@{hz}.{mhz:03}", mode.width, mode.height)
+}
+
+impl Reika {
+    /// What each connected monitor gets, for a backend that sets them up.
+    /// `defaults` are the backend's own, below all others.
+    pub fn plan_outputs(&mut self, monitors: Vec<Monitor>, defaults: Vec<OutputRule>) -> Plan {
+        let ids = identify(&monitors);
+        let displays = &mut self.displays;
+        if displays.ignored.as_ref().is_some_and(|set| *set != sorted(&ids)) {
+            displays.ignored = None;
+        }
+        let rules = |saved: Option<&SavedLayout>| {
+            let saved = saved.map(|s| s.rules(&monitors)).unwrap_or_default();
+            [&defaults[..], &saved[..], &self.settings.outputs[..]].concat()
+        };
+        let saved = match &displays.trial {
+            Some(trial) => Some(trial),
+            None if displays.ignored.is_some() => None,
+            None => displays.saved_for(&ids),
+        };
+        let mut uses_saved = saved.is_some() && displays.trial.is_none();
+        let mut resolved = resolve(&monitors, &rules(saved));
+        if uses_saved && !resolved.iter().any(|r| r.enabled) {
+            tracing::warn!("the saved display layout would leave no output on; it is not used");
+            uses_saved = false;
+            resolved = resolve(&monitors, &rules(None));
+        }
+        let positions = layout(&monitors, &resolved);
+        let strict = uses_saved || displays.trial.is_some();
+        displays.uses_saved = uses_saved;
+        displays.monitors = monitors;
+        displays.defaults = defaults;
+        displays.resolved = resolved.clone();
+        Plan {
+            resolved,
+            positions,
+            strict,
+        }
+    }
+
+    /// Forgets the monitors: their GPU is gone.
+    pub fn forget_monitors(&mut self) {
+        self.displays.monitors.clear();
+        self.displays.resolved.clear();
+    }
+
+    /// Sets the outputs up by the plan. If it is strict, and an output does
+    /// not work, none is placed, and this is false.
+    fn set_up_outputs(&mut self) -> bool {
+        match self.backend {
+            Backend::Kms(_) => kms::set_up(self),
+            Backend::Headless(_) => headless::set_up(self),
+            Backend::Winit(_) => winit::set_up(self),
+            Backend::None => true,
+        }
+    }
+
+    /// Sets up every output. Every change of the monitors, the settings, or
+    /// the layout ends up here, or in `change_outputs`.
+    pub fn configure_outputs(&mut self) {
+        if self.set_up_outputs() {
+            return;
+        }
+        // Only a strict plan fails. The display may have been taken away
+        // meanwhile, which says nothing about the layout.
+        if self.backend.controls_display() {
+            tracing::warn!("the saved display layout does not work; using the defaults, and keeping it");
+        }
+        self.displays.ignored = Some(sorted(&identify(&self.displays.monitors)));
+        self.set_up_outputs();
+        if !self.backend.controls_display() {
+            self.displays.ignored = None;
+        }
+    }
+
+    /// The connected monitors by connector, enabled or not.
+    pub fn heads(&self) -> Vec<Head> {
+        let displays = &self.displays;
+        let head = |(monitor, resolved): (&Monitor, &Resolved)| {
+            let output = self.output_of(monitor);
+            let mode = output.and_then(|o| o.current_mode()).and_then(|mode| {
+                let is_it = |m: &&ModeInfo| {
+                    (i32::from(m.width), i32::from(m.height)) == (mode.size.w, mode.size.h)
+                        && i64::from(m.refresh) == i64::from(mode.refresh)
+                };
+                monitor.modes.iter().find(is_it).copied()
+            });
+            Head {
+                enabled: output.is_some(),
+                vrr: resolved.vrr != Vrr::Off && monitor.vrr_capable,
+                mode,
+                position: output.map(|o| o.current_location()),
+                scale: output.map(|o| o.current_scale().fractional_scale()),
+                monitor: monitor.clone(),
+            }
+        };
+        let mut heads: Vec<Head> = displays
+            .monitors
+            .iter()
+            .zip(&displays.resolved)
+            .map(head)
+            .collect();
+        heads.sort_by(|a, b| a.monitor.connector.cmp(&b.monitor.connector));
+        heads
+    }
+
+    fn output_of(&self, monitor: &Monitor) -> Option<&Output> {
+        self.space.outputs().find(|o| o.name() == monitor.connector)
+    }
+
+    /// The layout with these changes (by connector), if it is possible.
+    fn changed_layout(&self, changes: &[(String, Change)]) -> Result<SavedLayout, String> {
+        let displays = &self.displays;
+        let (monitors, settings) = (&displays.monitors, &self.settings.outputs);
+        let heads = self.heads();
+        let ids = identify(monitors);
+        let old = displays.saved_for(&ids);
+        let mut layout_now = SavedLayout { monitors: Vec::new() };
+        // What each is to have, to compare with what it would get.
+        let mut wanted = Vec::new();
+        for ((monitor, id), current) in monitors.iter().zip(&ids).zip(&displays.resolved) {
+            let name = &monitor.connector;
+            let head = heads.iter().find(|h| h.monitor.connector == *name);
+            let head = head.ok_or("a monitor is missing")?;
+            let change = changes.iter().find(|(connector, _)| connector == name);
+            let (_, change) = change.ok_or_else(|| format!("{name}: nothing is said about it"))?;
+            if let Some(what) = change.unsupported {
+                return Err(format!("{name}: {what}: not supported"));
+            }
+
+            let default_mode = current.mode.map(|i| monitor.modes[i]);
+            let mode = change.mode.or(head.mode).or(default_mode);
+            if change.enabled && !mode.is_some_and(|m| monitor.modes.iter().any(|o| same_mode(o, &m))) {
+                return Err(format!("{name}: it does not have that mode"));
+            }
+            let scale = match change.scale {
+                Some(scale) if SCALES.contains(&scale) => round_scale(scale),
+                Some(scale) => return Err(format!("{name}: scale {scale} is out of range")),
+                None => current.scale,
+            };
+            let vrr = match change.vrr {
+                Some(on) if on != head.vrr => match on {
+                    true if !monitor.vrr_capable => {
+                        return Err(format!("{name}: it has no adaptive sync"));
+                    }
+                    true => Vrr::On,
+                    false => Vrr::Off,
+                },
+                // Also "fullscreen", which is on for programs.
+                _ => current.vrr,
+            };
+
+            // Keys of `[[outputs]]` keep their values, and are not saved. A
+            // value that was saved before is kept for when they are gone.
+            let set_by = |has: fn(&OutputRule) -> bool| {
+                let rules = matching(monitors, monitor, settings);
+                rules.filter(|r| has(r)).last()
+            };
+            let fixed = [
+                set_by(|r| r.enabled.is_some()),
+                set_by(|r| r.mode.is_some()),
+                set_by(|r| r.scale.is_some()),
+                set_by(|r| r.position.is_some()),
+                set_by(|r| r.vrr.is_some()),
+            ];
+            let fixed_position = fixed[3].and_then(|r| r.position).map(|[x, y]| (x, y).into());
+            let position = change.position.or(fixed_position).or(head.position);
+            if position.is_some_and(|p| !valid_position(p)) {
+                return Err(format!("{name}: its position is out of range"));
+            }
+            let mode_changes = match (&mode, &default_mode) {
+                (Some(a), Some(b)) => !same_mode(a, b),
+                _ => false,
+            };
+            let changed = [
+                ("enabled", change.enabled != current.enabled),
+                ("mode", change.enabled && mode_changes),
+                ("scale", change.enabled && scale != current.scale),
+                ("position", change.enabled && position != fixed_position),
+                ("vrr", change.enabled && vrr != current.vrr),
+            ];
+            for ((key, changed), rule) in changed.into_iter().zip(fixed) {
+                if let (true, Some(rule)) = (changed, rule) {
+                    return Err(format!(
+                        "{name}: its {key} is set in the settings, by [[outputs]] match = {:?}",
+                        rule.matches
+                    ));
+                }
+            }
+
+            let old = old.and_then(|l| l.monitors.iter().find(|m| m.id == *id));
+            let position = position.filter(|_| change.enabled);
+            let saved = SavedMonitor {
+                id: id.clone(),
+                enabled: match fixed[0] {
+                    Some(_) => old.and_then(|o| o.enabled),
+                    None => Some(change.enabled),
+                },
+                mode: match fixed[1] {
+                    Some(_) => old.and_then(|o| o.mode.clone()),
+                    None => mode.as_ref().map(mode_text),
+                },
+                scale: match fixed[2] {
+                    Some(_) => old.and_then(|o| o.scale),
+                    None => Some(scale),
+                },
+                position: match fixed[3] {
+                    Some(_) => old.and_then(|o| o.position),
+                    None => position.map(|p| [p.x, p.y]),
+                },
+                vrr: match fixed[4] {
+                    Some(_) => old.and_then(|o| o.vrr),
+                    None => Some(vrr),
+                },
+            };
+            layout_now.monitors.push(saved);
+            wanted.push((change.enabled, mode, scale, position, vrr));
+        }
+        if !wanted.iter().any(|w| w.0) {
+            return Err("no output would be left on".into());
+        }
+
+        // Outputs without a place get one now, and keep it.
+        let rules = [&displays.defaults[..], &layout_now.rules(monitors), &settings[..]].concat();
+        let resolved = resolve(monitors, &rules);
+        let positions = layout(monitors, &resolved);
+        for (i, (enabled, mode, scale, position, vrr)) in wanted.into_iter().enumerate() {
+            let (r, name) = (&resolved[i], &monitors[i].connector);
+            let mode_is = |m: ModeInfo| r.mode.is_some_and(|i2| same_mode(&monitors[i].modes[i2], &m));
+            let as_wanted = r.enabled == enabled
+                && (!enabled
+                    || (mode.is_some_and(mode_is)
+                        && r.scale == scale
+                        && r.vrr == vrr
+                        && position.is_none_or(|p| positions[i] == Some(p))));
+            if !as_wanted {
+                return Err(format!("{name}: the settings would change it"));
+            }
+            let saved = &mut layout_now.monitors[i].position;
+            if let (true, None, Some(p), None) = (enabled, position, positions[i], *saved) {
+                if !valid_position(p) {
+                    return Err(format!("{name}: there is no room for it"));
+                }
+                *saved = Some([p.x, p.y]);
+            }
+        }
+        Ok(layout_now)
+    }
+
+    /// Applies changes to the layout, for every connected monitor (by
+    /// connector), and saves it. All of them, or none. `test` only checks
+    /// them: whether the hardware can do them is only known by trying.
+    pub fn change_outputs(&mut self, changes: &[(String, Change)], test: bool) -> Result<(), String> {
+        if self.is_locked() {
+            return Err("the session is locked".into());
+        }
+        if !self.outputs_can_change() {
+            return Err("an output is off or missing, or another terminal is shown".into());
+        }
+        let layout = self.changed_layout(changes)?;
+        if test {
+            return Ok(());
+        }
+        let outputs = self.outputs();
+        self.displays.trial = Some(layout);
+        let worked = self.set_up_outputs();
+        let layout = self.displays.trial.take().expect("the trial");
+        if !worked {
+            self.configure_outputs();
+            return Err("an output could not be set up; the earlier layout is back".into());
+        }
+        self.displays.save(layout);
+        if self.space.outputs().any(|o| !outputs.contains(o)) {
+            self.start_settling();
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn monitor(connector: &str, model: &str, serial: &str) -> Monitor {
+        Monitor {
+            connector: connector.into(),
+            make: "Maker".into(),
+            model: model.into(),
+            serial: serial.into(),
+            ..Monitor::default()
+        }
+    }
+
+    #[test]
+    fn the_connector_counts_only_when_nothing_else_tells_monitors_apart() {
+        let ids = identify(&[
+            monitor("DP-1", "Twin", "1"),
+            monitor("DP-2", "Twin", "1"),
+            monitor("DP-3", "Twin", "2"),
+            monitor("DP-4", "Unknown", ""),
+        ]);
+        let connectors: Vec<_> = ids.iter().map(|id| id.connector.as_deref()).collect();
+        assert_eq!(connectors, [Some("DP-1"), Some("DP-2"), None, Some("DP-4")]);
+    }
+
+    #[test]
+    fn modes_keep_every_digit() {
+        let mode = |refresh| ModeInfo {
+            width: 2560,
+            height: 1440,
+            refresh,
+            preferred: false,
+        };
+        assert_eq!(mode_text(&mode(59_951)), "2560x1440@59.951");
+        assert_eq!(mode_text(&mode(60_005)), "2560x1440@60.005");
+        let modes = [mode(60_000), mode(60_005), mode(59_951)];
+        for (i, m) in modes.iter().enumerate() {
+            assert_eq!(crate::outputs::find_mode(&modes, &mode_text(m)), Ok(i));
+        }
+    }
+}

@@ -161,8 +161,9 @@ impl Reika {
         self.start_settling();
     }
 
-    /// Holds outputs whose monitors drop out, for a while.
-    fn start_settling(&mut self) {
+    /// Holds outputs whose monitors drop out, for a while: after turning one
+    /// on, also by a layout (it was asleep, too).
+    pub fn start_settling(&mut self) {
         self.power.settling = true;
         self.power.woken += 1;
         let woken = self.power.woken;
@@ -218,7 +219,8 @@ impl Reika {
         }
     }
 
-    fn outputs_can_change(&self) -> bool {
+    /// Whether outputs can be set up now (see the module's description).
+    pub fn outputs_can_change(&self) -> bool {
         self.power.off.is_empty() && !self.backend.holds_any() && self.backend.controls_display()
     }
 
@@ -229,8 +231,14 @@ impl Reika {
         self.power.changed = false;
         match self.backend {
             Backend::Kms(_) => self.power.changed = !kms::rescan(self),
-            Backend::Headless(_) => headless::reconfigure(self),
-            _ => {}
+            _ => self.configure_outputs(),
+        }
+    }
+
+    /// Applies what waited, if that is possible now.
+    pub fn apply_waiting_changes(&mut self) {
+        if self.power.changed && self.outputs_can_change() {
+            self.apply_output_changes();
         }
     }
 
@@ -246,9 +254,7 @@ impl Reika {
             }
             keep && control.is_alive()
         });
-        if self.power.changed && self.outputs_can_change() {
-            self.apply_output_changes();
-        }
+        self.apply_waiting_changes();
     }
 
     fn start_slow_frames(&mut self) {
