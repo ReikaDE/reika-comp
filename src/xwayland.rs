@@ -314,7 +314,7 @@ impl XwmHandler for Reika {
         };
         if window.is_fullscreen() || window.is_maximized() {
             // Keep the size the compositor gave; tell the client again.
-            if let Some(loc) = self.space.element_location(&window) {
+            if let Some(loc) = self.window_location(&window) {
                 self.place(&window, loc);
             }
             return;
@@ -328,7 +328,7 @@ impl XwmHandler for Reika {
             size.h = v as i32;
         }
         window.set_pending_size(Some(size));
-        if let Some(loc) = self.space.element_location(&window) {
+        if let Some(loc) = self.window_location(&window) {
             self.place(&window, loc);
         }
     }
@@ -344,7 +344,7 @@ impl XwmHandler for Reika {
         if x.is_override_redirect()
             && let Some(window) = self.x11_window(&x)
         {
-            self.space.map_element(window, geometry.loc, false);
+            self.set_window_location(&window, geometry.loc);
             self.needs_redraw = true;
         }
     }
@@ -408,8 +408,21 @@ impl XwmHandler for Reika {
     }
 
     fn unminimize_request(&mut self, _xwm: XwmId, x: X11Surface) {
-        if let Some(window) = self.x11_window(&x) {
+        // The focus as in `active_window_request`, but also when nothing
+        // has it: games minimize and restore their only window.
+        let Some(window) = self.x11_window(&x) else { return };
+        if !self.minimized.contains(&window) {
+            return;
+        }
+        if self.keyboard_focus().is_none_or(|f| f.x11().is_some()) {
             self.unminimize(&window);
+        } else {
+            self.unminimize_behind(&window);
+            window.data().urgent = true;
+            tracing::info!(
+                title = x.title(),
+                "X11 window restored without the focus; marked urgent"
+            );
         }
     }
 

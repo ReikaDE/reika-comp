@@ -11,6 +11,7 @@ use smithay::{
     backend::input::InputTime,
     desktop::{PopupKind, PopupManager},
     input::pointer::MotionEvent,
+    reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State,
     utils::{Logical, Point, SERIAL_COUNTER},
 };
 
@@ -201,7 +202,7 @@ impl Reika {
         let tiled: Vec<ReikaWindow> = self
             .space
             .elements()
-            .filter(|w| w.is_maximized() || w.data().snap.is_some())
+            .filter(|w| w.pending_has(State::Maximized) || w.data().snap.is_some())
             .cloned()
             .collect();
         for window in tiled {

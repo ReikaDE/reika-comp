@@ -12,7 +12,6 @@
 //! can change, and clients that bind an output after the manager.
 
 use smithay::{
-    desktop::space::SpaceElement,
     output::Output,
     reexports::{
         wayland_protocols::xdg::shell::server::xdg_toplevel,
@@ -187,27 +186,12 @@ impl Reika {
             title: window.title(),
             app_id: window.app_id(),
             state,
-            output: self.listed_output(window),
+            // Hidden windows stay on the one where they will show again:
+            // taskbars that list each output's windows (Waybar) drop a
+            // window that leaves, and it could not be restored.
+            output: self.window_output(window),
             parent: self.listed_parent(listed),
         }
-    }
-
-    /// The output a window is mostly on. Hidden windows stay on the one
-    /// where they will show again: taskbars that list each output's windows
-    /// (Waybar) drop a window that leaves, and it could not be restored.
-    fn listed_output(&self, window: &ReikaWindow) -> Option<Output> {
-        let hidden_at = || {
-            if self.minimized.contains(window) {
-                return window.data().minimized_at;
-            }
-            let hidden = self.desks.iter().flat_map(|d| &d.hidden);
-            hidden.filter(|(w, _)| w == window).map(|(_, loc)| *loc).next()
-        };
-        self.window_output(window).or_else(|| {
-            let size = SpaceElement::geometry(window).size;
-            let center = hidden_at()?.to_f64() + size.to_f64().downscale(2.0).to_point();
-            self.output_at(center)
-        })
     }
 
     /// The window a dialog belongs to.

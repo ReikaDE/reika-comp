@@ -86,6 +86,20 @@ pub const BTN_LEFT: u32 = 0x110;
 pub const KEY_LEFTALT: u32 = 56 + 8;
 pub const KEY_TAB: u32 = 15 + 8;
 
+/// How a window is not shown, while desktop 1 is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Hidden {
+    Minimized,
+    /// On desktop 2.
+    Elsewhere,
+    /// Minimized, and on desktop 2.
+    Both,
+}
+
+impl Hidden {
+    pub const ALL: [Hidden; 3] = [Hidden::Minimized, Hidden::Elsewhere, Hidden::Both];
+}
+
 pub struct Fixture {
     pub event_loop: EventLoop<'static, Reika>,
     pub state: Reika,
@@ -314,6 +328,58 @@ impl Fixture {
             })
             .cloned()
             .expect("server window")
+    }
+
+    pub fn hide(&mut self, window: &ReikaWindow, how: Hidden) {
+        if how != Hidden::Elsewhere {
+            self.state.minimize(window);
+        }
+        if how != Hidden::Minimized {
+            self.state.move_to_desktop(window, 1);
+        }
+        self.state.after_round();
+        self.assert_hidden(window, how);
+    }
+
+    /// Shows a window again, and checks that nothing else lists it as hidden.
+    pub fn show(&mut self, window: &ReikaWindow) {
+        self.state.switch_desktop(self.state.window_desk(window));
+        self.state.activate(window);
+        self.state.after_round();
+        assert!(self.windows().contains(window), "shown");
+        self.assert_listed_once();
+    }
+
+    /// Checks that a window is hidden in this way only, with desktop 1 shown.
+    pub fn assert_hidden(&self, window: &ReikaWindow, how: Hidden) {
+        self.assert_listed_once();
+        assert_eq!(self.state.current_desk, 0, "{how:?}: the same desktop");
+        assert!(!self.windows().contains(window), "{how:?}: not shown");
+        assert_eq!(
+            self.state.minimized.contains(window),
+            how != Hidden::Elsewhere,
+            "{how:?}: minimized"
+        );
+        assert_eq!(
+            self.state.hidden_windows().any(|w| w == window),
+            how == Hidden::Elsewhere,
+            "{how:?}: hidden with its desktop"
+        );
+        let desk = usize::from(how != Hidden::Minimized);
+        assert_eq!(self.state.window_desk(window), desk, "{how:?}: its desktop");
+    }
+
+    /// Every window is shown, minimized, or hidden with its desktop: never
+    /// two of them.
+    pub fn assert_listed_once(&self) {
+        let all = self.state.all_windows();
+        for (i, window) in all.iter().enumerate() {
+            assert!(
+                !all[i + 1..].contains(window),
+                "{:?} is in two lists",
+                window.title()
+            );
+        }
     }
 
     pub fn frame_location(&self, w: &TestWindow) -> Option<Point<i32, Logical>> {

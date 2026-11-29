@@ -10,6 +10,10 @@ use std::time::Duration;
 
 use common::*;
 use reika_comp::{Reika, focus::KeyboardFocus, shell::ReikaWindow};
+use smithay::{
+    reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::Activated,
+    utils::{Logical, Point, Rectangle},
+};
 use x11rb::{
     connection::Connection,
     protocol::xproto::{
@@ -434,4 +438,296 @@ fn activating_a_borderless_window_shows_its_desktop() {
     f.state.activate(&window);
     assert_eq!(f.state.current_desk, 0);
     assert_eq!(f.state.focused_window(), Some(window));
+}
+
+/// A mapped window, where it is, and its side in the compositor.
+fn framed(f: &mut Fixture, x: &X) -> (u32, ReikaWindow, Point<i32, Logical>) {
+    let id = x.window((0, 0), (400, 300), false);
+    x.map(id);
+    assert!(f.pump_until(WAIT, mapped(id)), "mapped");
+    let window = x11_window(&f.state, id).unwrap();
+    let loc = f.state.space.element_location(&window).unwrap();
+    (id, window, loc)
+}
+
+fn configured(window: &ReikaWindow) -> Rectangle<i32, Logical> {
+    window.x11().unwrap().last_configure()
+}
+
+/// Waits until the compositor has handled everything sent before this.
+fn handled(f: &mut Fixture, x: &X) {
+    let marker = x.window((5, 5), (10, 10), true);
+    x.map(marker);
+    assert!(f.pump_until(WAIT, mapped(marker)), "handled");
+    x.conn.destroy_window(marker).unwrap();
+    x.conn.flush().unwrap();
+    assert!(
+        f.pump_until(WAIT, |s| x11_window(s, marker).is_none()),
+        "marker gone"
+    );
+}
+
+const REMOVE: u32 = 0;
+const ADD: u32 = 1;
+
+#[test]
+fn size_requests_apply_when_a_hidden_window_shows_again() {
+    let mut f = Fixture::new(&["1920x1080"]);
+    let x = X::connect(f.start_xwayland());
+    let title = f.state.theme.titlebar_height;
+    let fullscreen = x.atom("_NET_WM_STATE_FULLSCREEN");
+    let (horz, vert) = (
+        x.atom("_NET_WM_STATE_MAXIMIZED_HORZ"),
+        x.atom("_NET_WM_STATE_MAXIMIZED_VERT"),
+    );
+    let maximize = |id, action| x.message(id, "_NET_WM_STATE", [action, horz, vert, 1, 0]);
+    let set_fullscreen = |id, action| x.message(id, "_NET_WM_STATE", [action, fullscreen, 0, 1, 0]);
+    let maximized_size = (1918, 1080 - 2 - title).into();
+
+    for hidden in Hidden::ALL {
+        // Out of maximized.
+        let (id, window, before) = framed(&mut f, &x);
+        f.state.maximize(&window);
+        f.hide(&window, hidden);
+        maximize(id, REMOVE);
+        handled(&mut f, &x);
+        f.assert_hidden(&window, hidden);
+        assert!(!window.is_maximized(), "{hidden:?}");
+        f.show(&window);
+        assert_eq!(f.state.space.element_location(&window), Some(before));
+        assert_eq!(configured(&window).size, (400, 300).into(), "{hidden:?}");
+        f.state.switch_desktop(0);
+
+        // Out of fullscreen.
+        let (id, window, before) = framed(&mut f, &x);
+        f.state.fullscreen(&window, None);
+        f.hide(&window, hidden);
+        set_fullscreen(id, REMOVE);
+        handled(&mut f, &x);
+        f.assert_hidden(&window, hidden);
+        assert!(!window.is_fullscreen(), "{hidden:?}");
+        f.show(&window);
+        assert_eq!(f.state.space.element_location(&window), Some(before));
+        assert_eq!(configured(&window).size, (400, 300).into(), "{hidden:?}");
+        f.state.switch_desktop(0);
+
+        // Maximized.
+        let (id, window, before) = framed(&mut f, &x);
+        f.hide(&window, hidden);
+        maximize(id, ADD);
+        handled(&mut f, &x);
+        f.assert_hidden(&window, hidden);
+        f.show(&window);
+        assert!(window.is_maximized(), "{hidden:?}");
+        assert_eq!(
+            f.state.space.element_location(&window),
+            Some((0, 0).into()),
+            "{hidden:?}"
+        );
+        assert_eq!(configured(&window).size, maximized_size, "{hidden:?}");
+        f.state.unmaximize(&window);
+        assert_eq!(f.state.space.element_location(&window), Some(before));
+        f.state.switch_desktop(0);
+
+        // Fullscreen, on one output and across several.
+        for span in [false, true] {
+            let (id, window, before) = framed(&mut f, &x);
+            f.hide(&window, hidden);
+            if span {
+                x.message(id, "_NET_WM_FULLSCREEN_MONITORS", [0, 0, 0, 0, 1]);
+            }
+            set_fullscreen(id, ADD);
+            handled(&mut f, &x);
+            f.assert_hidden(&window, hidden);
+            f.show(&window);
+            assert!(window.is_fullscreen(), "{hidden:?}");
+            assert_eq!(
+                configured(&window),
+                Rectangle::from_size((1920, 1080).into()),
+                "{hidden:?}"
+            );
+            f.state.unfullscreen(&window);
+            assert_eq!(f.state.space.element_location(&window), Some(before));
+            f.state.switch_desktop(0);
+        }
+    }
+}
+
+/// A window on another desktop was never told its new size, not even when
+/// its desktop was shown.
+#[test]
+fn hidden_windows_may_resize_themselves() {
+    let mut f = Fixture::new(&["1920x1080"]);
+    let x = X::connect(f.start_xwayland());
+    let title = f.state.theme.titlebar_height;
+    for hidden in Hidden::ALL {
+        let (id, window, before) = framed(&mut f, &x);
+        f.hide(&window, hidden);
+        x.conn
+            .configure_window(id, &ConfigureWindowAux::new().x(7).y(7).width(500).height(350))
+            .unwrap();
+        x.conn.flush().unwrap();
+        handled(&mut f, &x);
+        f.assert_hidden(&window, hidden);
+        f.show(&window);
+        assert_eq!(f.state.space.element_location(&window), Some(before));
+        let inside = (before.x + 1, before.y + 1 + title);
+        assert_eq!(
+            configured(&window),
+            Rectangle::new(inside.into(), (500, 350).into()),
+            "{hidden:?}"
+        );
+        f.state.switch_desktop(0);
+    }
+}
+
+/// `WM_CHANGE_STATE` to normal. The window's desktop is not shown for it,
+/// and it does not come to the one that is.
+#[test]
+fn programs_restore_their_windows_on_their_own_desktop() {
+    let mut f = Fixture::new(&["1920x1080"]);
+    let x = X::connect(f.start_xwayland());
+    let (here, here_w, here_at) = framed(&mut f, &x);
+    let (there, there_w, there_at) = framed(&mut f, &x);
+    let (_, focused, _) = framed(&mut f, &x);
+    f.hide(&here_w, Hidden::Minimized);
+    f.hide(&there_w, Hidden::Both);
+    assert_eq!(f.state.focused_window().as_ref(), Some(&focused));
+
+    x.message(there, "WM_CHANGE_STATE", [1, 0, 0, 0, 0]);
+    handled(&mut f, &x);
+    f.assert_hidden(&there_w, Hidden::Elsewhere);
+    assert_eq!(f.state.focused_window().as_ref(), Some(&focused));
+    assert!(!there_w.is_activated());
+
+    x.message(here, "WM_CHANGE_STATE", [1, 0, 0, 0, 0]);
+    handled(&mut f, &x);
+    f.assert_listed_once();
+    assert_eq!(f.state.space.element_location(&here_w), Some(here_at));
+
+    f.show(&there_w);
+    assert_eq!(f.state.space.element_location(&there_w), Some(there_at));
+}
+
+/// Menus are hidden with their desktop too, and move themselves.
+#[test]
+fn a_hidden_menu_that_moves_stays_hidden() {
+    let mut f = Fixture::new(&["1920x1080"]);
+    let x = X::connect(f.start_xwayland());
+    let id = x.window((300, 200), (120, 80), true);
+    x.map(id);
+    assert!(f.pump_until(WAIT, mapped(id)));
+    let menu = x11_window(&f.state, id).unwrap();
+    f.state.switch_desktop(1);
+
+    x.conn
+        .configure_window(id, &ConfigureWindowAux::new().x(500).y(250))
+        .unwrap();
+    x.conn.flush().unwrap();
+    handled(&mut f, &x);
+    f.assert_listed_once();
+    assert!(!f.windows().contains(&menu), "not shown");
+
+    f.state.switch_desktop(0);
+    f.assert_listed_once();
+    assert_eq!(
+        f.state.space.element_location(&menu),
+        Some((500, 250).into()),
+        "where it moved"
+    );
+}
+
+/// Fullscreen from the start, with a rule that opens it on another desktop.
+#[test]
+fn a_fullscreen_window_opens_on_the_desktop_of_its_rule() {
+    let mut f = Fixture::new(&["1920x1080"]);
+    f.state.settings.rules = vec![reika_comp::config::Rule {
+        title: Some("x11 test".into()),
+        desktop: Some(2),
+        ..Default::default()
+    }];
+    let x = X::connect(f.start_xwayland());
+    let id = x.window((0, 0), (400, 300), false);
+    let (state, fullscreen) = (x.atom("_NET_WM_STATE"), x.atom("_NET_WM_STATE_FULLSCREEN"));
+    x.conn
+        .change_property32(PropMode::REPLACE, id, state, AtomEnum::ATOM, &[fullscreen])
+        .unwrap();
+    x.map(id);
+    handled(&mut f, &x);
+    let window = f.state.desk_windows(1)[0].clone();
+    f.assert_hidden(&window, Hidden::Elsewhere);
+
+    f.show(&window);
+    assert!(window.is_fullscreen());
+    assert_eq!(configured(&window), Rectangle::from_size((1920, 1080).into()));
+}
+
+const NORMAL: u32 = 1;
+const ICONIC: u32 = 3;
+
+/// A program could minimize its window and restore it to take the keyboard
+/// from any other. Its window comes back behind the focused one instead,
+/// and is marked urgent, as for `_NET_ACTIVE_WINDOW`.
+#[test]
+fn restoring_its_window_does_not_take_the_focus() {
+    let mut f = Fixture::new(&["1920x1080"]);
+    let x = X::connect(f.start_xwayland());
+    let mut c = f.client();
+    let [focused, above] = [0, 1].map(|_| {
+        let w = c.toplevel(true);
+        f.roundtrip(&mut c);
+        c.ack_and_draw(&w, Some((400, 300)), 0xff33_6699);
+        f.roundtrip(&mut c);
+        f.window(&w)
+    });
+    let (here, here_w, here_at) = framed(&mut f, &x);
+    let (there, there_w, _) = framed(&mut f, &x);
+    f.hide(&there_w, Hidden::Both);
+
+    x.message(here, "WM_CHANGE_STATE", [ICONIC, 0, 0, 0, 0]);
+    handled(&mut f, &x);
+    f.assert_hidden(&here_w, Hidden::Minimized);
+    // Not the top one: focusing does not raise.
+    f.state
+        .focus_window(Some(&focused), smithay::utils::SERIAL_COUNTER.next_serial());
+
+    for id in [here, there] {
+        x.message(id, "WM_CHANGE_STATE", [NORMAL, 0, 0, 0, 0]);
+    }
+    handled(&mut f, &x);
+    assert_eq!(f.state.focused_window().as_ref(), Some(&focused));
+    assert!(focused.pending_has(Activated));
+    f.assert_listed_once();
+    assert_eq!(f.state.space.element_location(&here_w), Some(here_at));
+    assert_eq!(f.windows(), [here_w.clone(), focused, above], "behind");
+    f.assert_hidden(&there_w, Hidden::Elsewhere);
+    for window in [&here_w, &there_w] {
+        assert!(!window.is_activated());
+        assert!(window.data().urgent);
+    }
+
+    // The user goes to it.
+    f.state.activate(&here_w);
+    assert!(!here_w.data().urgent, "it has the attention it asked for");
+}
+
+/// A program may take the focus from an X11 window, or when nothing has it:
+/// games minimize and restore their only window.
+#[test]
+fn restoring_a_window_focuses_it_when_that_is_allowed() {
+    let mut f = Fixture::new(&["1920x1080"]);
+    let x = X::connect(f.start_xwayland());
+    let (id, window, _) = framed(&mut f, &x);
+    for other in [false, true] {
+        let other = other.then(|| framed(&mut f, &x).1);
+        f.state.minimize(&window);
+        f.state.after_round();
+        assert_eq!(f.state.focused_window(), other);
+
+        x.message(id, "WM_CHANGE_STATE", [NORMAL, 0, 0, 0, 0]);
+        handled(&mut f, &x);
+        assert_eq!(f.state.focused_window().as_ref(), Some(&window));
+        assert_eq!(f.windows().last(), Some(&window), "on top");
+        assert!(!window.data().urgent);
+    }
 }

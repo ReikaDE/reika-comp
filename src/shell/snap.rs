@@ -208,11 +208,16 @@ impl Reika {
         }
     }
 
-    /// Fits a snapped window to its tile again (the usable area or the frame changed).
+    /// Fits a maximized or snapped window again (the usable area or the
+    /// frame changed). Goes by the state asked for last: a window that was
+    /// hidden may not have answered yet. Fullscreen windows are left alone.
     pub fn refit(&mut self, window: &ReikaWindow) {
+        if window.pending_has(State::Fullscreen) {
+            return;
+        }
         // Read first: the window's data must not stay borrowed while it is snapped again.
         let snap = window.data().snap;
-        if window.is_maximized() {
+        if window.pending_has(State::Maximized) {
             self.maximize(window);
         } else if let Some(snap) = snap {
             self.snap_window(window, snap, None);

@@ -56,11 +56,40 @@ impl Reika {
         self.output_at(self.seat.get_pointer().expect("pointer").current_location())
     }
 
-    /// The output a window is mostly on.
+    /// The output a window is mostly on; for a hidden one, where it will
+    /// show again.
     pub fn window_output(&self, window: &ReikaWindow) -> Option<Output> {
-        let geo = self.space.element_geometry(window)?;
-        let center = geo.loc.to_f64() + geo.size.to_f64().downscale(2.0).to_point();
+        let size = SpaceElement::geometry(window).size;
+        let center = self.window_location(window)?.to_f64() + size.to_f64().downscale(2.0).to_point();
         self.output_at(center)
+    }
+
+    /// Where a window's frame is, or will be when a minimized window or one
+    /// on another desktop shows again.
+    pub fn window_location(&self, window: &ReikaWindow) -> Option<Point<i32, Logical>> {
+        if self.minimized.contains(window) {
+            return window.data().minimized_at;
+        }
+        let mut hidden = self.desks.iter().flat_map(|d| &d.hidden);
+        match hidden.find(|(w, _)| w == window) {
+            Some((_, loc)) => Some(*loc),
+            None => self.space.element_location(window),
+        }
+    }
+
+    /// Moves a window, or maps a new one. Hidden windows stay hidden, and
+    /// show there later: everything that moves a window goes through here,
+    /// so that programs' requests never show one.
+    pub fn set_window_location(&mut self, window: &ReikaWindow, loc: Point<i32, Logical>) {
+        if self.minimized.contains(window) {
+            window.data().minimized_at = Some(loc);
+            return;
+        }
+        let mut hidden = self.desks.iter_mut().flat_map(|d| &mut d.hidden);
+        match hidden.find(|(w, _)| w == window) {
+            Some((_, hidden_at)) => *hidden_at = loc,
+            None => self.space.map_element(window.clone(), loc, false),
+        }
     }
 
     /// Usable area of an output: its geometry less exclusive zones (layer
@@ -308,10 +337,11 @@ impl Reika {
         rule
     }
 
-    /// Puts a window's frame at `loc`. X11 windows are configured to match
-    /// (their position is part of their configure); xdg windows only move.
+    /// Puts a window's frame at `loc` (hidden windows stay hidden). X11
+    /// windows are configured to match (their position is part of their
+    /// configure); xdg windows only move.
     pub fn place(&mut self, window: &ReikaWindow, loc: Point<i32, Logical>) {
-        self.space.map_element(window.clone(), loc, false);
+        self.set_window_location(window, loc);
         if let Some(x) = window.x11() {
             // The X window includes any client-drawn shadow (_GTK_FRAME_EXTENTS):
             // its origin is before the visible geometry, and it is larger.
@@ -401,8 +431,12 @@ impl Reika {
     }
 
     /// Raises a window. Never changes activation (Smithay's
-    /// `raise_element(_, true)` did, without a configure).
+    /// `raise_element(_, true)` did, without a configure). Hidden windows
+    /// keep their stacking, and their program's menus stay where they are.
     pub fn raise(&mut self, window: &ReikaWindow) {
+        if !self.space.elements().any(|w| w == window) {
+            return;
+        }
         self.space.raise_element(window, false);
         // A program's X11 menus stay above its windows: programs activate
         // their window with a menu open. Not other programs' (a stray menu
@@ -439,6 +473,8 @@ impl Reika {
             }
         }
         if let Some(window) = window {
+            // It has the attention it asked for.
+            window.data().urgent = false;
             if self.switcher.is_none() {
                 self.focus_order.retain(|w| w != window);
                 self.focus_order.insert(0, window.clone());
@@ -492,18 +528,51 @@ impl Reika {
         self.focus_next();
     }
 
-    /// Maps a minimized window where it was, raised and focused.
+    /// Maps a minimized window where it was, raised and focused. One of
+    /// another desktop goes back there, not shown or focused: programs ask
+    /// for this, and may not switch desktops (`activate` does).
     pub fn unminimize(&mut self, window: &ReikaWindow) {
+        if self.map_minimized(window) {
+            self.focus_window(Some(window), SERIAL_COUNTER.next_serial());
+        }
+    }
+
+    /// Like `unminimize`, but the focus stays where it is, and the focused
+    /// window and those above it stay above this one.
+    pub fn unminimize_behind(&mut self, window: &ReikaWindow) {
+        let focused = self.focused_window();
+        let above: Vec<ReikaWindow> = self
+            .space
+            .elements()
+            .skip_while(|w| Some(*w) != focused.as_ref())
+            .cloned()
+            .collect();
+        if self.map_minimized(window) {
+            for w in &above {
+                self.space.raise_element(w, false);
+            }
+        }
+    }
+
+    /// Takes a window out of the minimized ones, back to its desktop.
+    /// Whether it is shown now.
+    fn map_minimized(&mut self, window: &ReikaWindow) -> bool {
         if !self.minimized.contains(window) {
-            return;
+            return false;
         }
         self.minimized.retain(|w| w != window);
         let loc = window.data().minimized_at.take().unwrap_or_default();
         if let Some(x) = window.x11() {
             let _ = x.set_hidden(false);
         }
+        let desk = self.window_desk(window);
+        if desk != self.current_desk {
+            self.desks[desk].hidden.push((window.clone(), loc));
+            self.place(window, loc);
+            return false;
+        }
         self.place(window, loc);
-        self.focus_window(Some(window), SERIAL_COUNTER.next_serial());
+        true
     }
 
     /// Restores a minimized window or focuses and raises a mapped one,
@@ -524,7 +593,7 @@ impl Reika {
         if window.is_maximized() || window.is_fullscreen() || window.data().snap.is_some() {
             return;
         }
-        if let Some(loc) = self.space.element_location(window) {
+        if let Some(loc) = self.window_location(window) {
             window.data().restore = Some(Restore {
                 loc,
                 size: window.client_geometry().size,
