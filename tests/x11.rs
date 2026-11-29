@@ -371,3 +371,67 @@ fn xwayland_has_no_privileges() {
     assert!(!privilege::unsandboxed(&xwayland));
     assert!(Group::ALL.iter().all(|g| !privilege::has(&xwayland, *g)));
 }
+
+#[test]
+fn window_lists_have_windows_but_not_menus() {
+    use reika_comp::privilege::{Group, Trust};
+    let mut f = Fixture::new(&["1280x800"]);
+    let x = X::connect(f.start_xwayland());
+    let mut bar = f.client_with(Trust::Direct(vec![Group::Windows]));
+    bar.wlr_list();
+    bar.ext_list();
+    let id = x.window((0, 0), (400, 300), false);
+    x.map(id);
+    assert!(f.pump_until(WAIT, mapped(id)));
+    let menu = x.window((50, 50), (100, 100), true);
+    x.map(menu);
+    assert!(f.pump_until(WAIT, mapped(menu)));
+    f.roundtrip(&mut bar);
+    assert_eq!(bar.state.wlr_windows.len(), 1);
+    assert_eq!(bar.state.ext_windows.len(), 1);
+    assert_eq!(bar.wlr("x11 test").outputs.len(), 1);
+
+    let window = x11_window(&f.state, id).unwrap();
+    f.state.minimize(&window);
+    f.state.switch_desktop(1);
+    let seat = bar.state.seat.clone().unwrap();
+    bar.wlr("x11 test").handle.activate(&seat);
+    f.roundtrip(&mut bar);
+    assert_eq!(f.state.current_desk, 0);
+    assert_eq!(f.state.focused_window(), Some(window));
+
+    // A dialog, by WM_TRANSIENT_FOR.
+    let dialog = x.window((0, 0), (200, 100), false);
+    x.conn
+        .change_property32(
+            PropMode::REPLACE,
+            dialog,
+            AtomEnum::WM_TRANSIENT_FOR,
+            AtomEnum::WINDOW,
+            &[id],
+        )
+        .unwrap();
+    x.map(dialog);
+    assert!(f.pump_until(WAIT, mapped(dialog)));
+    f.roundtrip(&mut bar);
+    let listed = &bar.state.wlr_windows;
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[1].parent, Some(listed[0].handle.clone()));
+}
+
+/// They had no desktop of their own, so activating one from another
+/// desktop gave it the keyboard without showing it.
+#[test]
+fn activating_a_borderless_window_shows_its_desktop() {
+    let mut f = Fixture::new(&["1920x1080"]);
+    let x = X::connect(f.start_xwayland());
+    let id = x.window((0, 0), (1920, 1080), false);
+    x.no_decorations(id);
+    x.map(id);
+    assert!(f.pump_until(WAIT, mapped(id)));
+    let window = x11_window(&f.state, id).unwrap();
+    f.state.switch_desktop(1);
+    f.state.activate(&window);
+    assert_eq!(f.state.current_desk, 0);
+    assert_eq!(f.state.focused_window(), Some(window));
+}

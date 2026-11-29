@@ -243,6 +243,7 @@ impl XwmHandler for Reika {
                 title = x.title(),
                 "borderless X11 window treated as fullscreen"
             );
+            window.data().desk = self.desks[self.current_desk].id;
             self.space.map_element(
                 window.clone(),
                 self.space.output_geometry(&output).unwrap_or_default().loc,

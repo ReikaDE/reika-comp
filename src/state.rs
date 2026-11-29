@@ -77,6 +77,7 @@ pub struct Reika {
     pub current_desk: usize,
     pub next_desk_id: u32,
     pub workspaces: crate::wayland::workspace::WorkspaceState,
+    pub window_lists: crate::wayland::window_list::WindowListState,
     /// A desktop switch being animated.
     pub slide: Option<crate::shell::Slide>,
     /// The window being moved by the pointer, and where letting go would snap it.
@@ -300,6 +301,7 @@ impl Reika {
             current_desk: 0,
             next_desk_id: 0,
             workspaces: crate::wayland::workspace::WorkspaceState::new(&dh_for_xwayland),
+            window_lists: crate::wayland::window_list::WindowListState::new(&dh_for_xwayland),
             slide: None,
             moving: None,
             snap_preview: None,
@@ -402,6 +404,7 @@ impl Reika {
             desk.hidden.retain(|(w, _)| w.alive());
         }
         self.refresh_workspaces();
+        self.refresh_window_lists();
         if self.needs_redraw {
             self.update_surface_scales();
         }

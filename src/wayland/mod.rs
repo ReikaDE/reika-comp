@@ -10,6 +10,7 @@ mod input_method;
 mod layer;
 mod seat;
 pub mod tearing;
+pub mod window_list;
 pub mod workspace;
 mod xdg_shell;
 

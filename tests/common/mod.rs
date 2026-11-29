@@ -6,6 +6,8 @@
 
 #![allow(dead_code)]
 
+pub mod taskbar;
+
 use std::{
     io::Write,
     os::{fd::AsFd, unix::net::UnixStream},
@@ -447,6 +449,9 @@ pub struct TestPopup {
 
 #[derive(Default)]
 pub struct ClientState {
+    pub wlr_windows: Vec<taskbar::WlrWindow>,
+    pub wlr_finished: bool,
+    pub ext_windows: Vec<taskbar::ExtWindow>,
     pub compositor: Option<wl_compositor::WlCompositor>,
     pub wm_base: Option<xdg_wm_base::XdgWmBase>,
     pub shm: Option<wl_shm::WlShm>,

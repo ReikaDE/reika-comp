@@ -20,7 +20,7 @@ use smithay::{
         wayland_protocols::xdg::{
             decoration::zv1::server::zxdg_toplevel_decoration_v1, shell::server::xdg_toplevel,
         },
-        wayland_server::protocol::wl_surface::WlSurface,
+        wayland_server::{Weak, protocol::wl_surface::WlSurface},
     },
     render_elements,
     utils::{IsAlive, Logical, Physical, Point, Rectangle, Scale, Size},
@@ -119,6 +119,9 @@ pub struct WindowData {
     pub x11_size: Option<Size<i32, Logical>>,
     /// Asked for activation without a valid token (shown by the taskbar, Phase 2).
     pub urgent: bool,
+    /// Where a taskbar shows the window, on the taskbar's surface (for a
+    /// minimize animation, later).
+    pub taskbar_rect: Option<(Weak<WlSurface>, Rectangle<i32, Logical>)>,
     /// Frame part under the pointer, for hover colors.
     pub hover: Option<FramePart>,
     /// The desktop the window is on (`Desk::id`; 0 before it is mapped).
