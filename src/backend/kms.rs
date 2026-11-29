@@ -19,12 +19,17 @@
 //! - **Signaling:** each output is set to SDR (`Colorspace` default, no HDR
 //!   metadata) and VRR off explicitly, so a state left by an earlier session
 //!   does not stay (previous attempt: a monitor stayed in HDR).
+//! - **Color curves** of the CRTCs (`PIPE_COLORS`) are cleared at the start
+//!   and whenever the session is shown again. Smithay never sets them, and
+//!   KWin leaves its own there. Its HDR curve made SDR look washed out, on
+//!   whichever monitor got that CRTC.
 //! - **Leaving:** the DRM device is dropped before the session, so the
 //!   display state is restored (changed properties only, fork patch) and DRM
 //!   master is released before the terminal comes back. The restore brings
 //!   back whatever the previous program left, HDR signaling included (KWin
 //!   leaves its HDR state to the text console); so afterwards every monitor
-//!   is set to SDR again, which a text console always is (first console run).
+//!   is set to SDR again, which a text console always is (first console
+//!   run), and the color curves are cleared again.
 //! - **Bit depth:** outputs scan out 8 bits per channel, or 10 when
 //!   `[[outputs]] bit-depth = 10` asks. `max bpc` is set to the same, every
 //!   time, so a higher one an earlier session left does not stay. The
@@ -197,11 +202,56 @@ fn is_master(fd: &DrmDeviceFd) -> bool {
     result == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::EACCES)
 }
 
-/// Sets SDR signaling on the connectors that are not in it, with a modeset.
+/// What a CRTC does to colors before they go to the monitor. Reika converts
+/// them itself, so these do nothing (0: no blob).
+const PIPE_COLORS: [&str; 3] = ["DEGAMMA_LUT", "CTM", "GAMMA_LUT"];
+
+/// Adds what clears the color curves of every CRTC to a request: any of them
+/// may be used for any monitor. Whether there were any.
+fn add_cleared_colors(
+    fd: &DrmDeviceFd,
+    req: &mut smithay::reexports::drm::control::atomic::AtomicModeReq,
+) -> bool {
+    use smithay::reexports::drm::control::Device as _;
+    let resources = match fd.resource_handles() {
+        Ok(resources) => resources,
+        Err(e) => {
+            tracing::warn!("color curves: {e}");
+            return false;
+        }
+    };
+    let mut any = false;
+    for &crtc in resources.crtcs() {
+        for name in PIPE_COLORS {
+            if let Some((prop, current)) = property(fd, crtc, name)
+                && current != 0
+            {
+                tracing::info!(?crtc, name, "clearing a color curve of another program");
+                req.add_property(crtc, prop, property::Value::Blob(0));
+                any = true;
+            }
+        }
+    }
+    any
+}
+
+/// Clears the color curves that another program left.
+fn clear_colors(fd: &DrmDeviceFd) {
+    use smithay::reexports::drm::control::{AtomicCommitFlags, Device as _, atomic::AtomicModeReq};
+    let mut req = AtomicModeReq::new();
+    if add_cleared_colors(fd, &mut req)
+        && let Err(e) = fd.atomic_commit(AtomicCommitFlags::ALLOW_MODESET, req)
+    {
+        tracing::warn!("clearing the color curves: {e}");
+    }
+}
+
+/// Sets SDR signaling on the connectors that are not in it, with a modeset,
+/// and clears the color curves, which the restore brought back.
 fn leave_in_sdr(fd: &DrmDeviceFd, connectors: &[connector::Handle]) {
     use smithay::reexports::drm::control::{AtomicCommitFlags, Device as _, atomic::AtomicModeReq};
     let mut req = AtomicModeReq::new();
-    let mut any = false;
+    let mut any = add_cleared_colors(fd, &mut req);
     for &conn in connectors {
         tracing::info!(
             ?conn,
@@ -516,6 +566,9 @@ pub fn init(
             {
                 tracing::error!("activating the display again: {e}");
             }
+            if let Some(fd) = &b.drm_fd {
+                clear_colors(fd);
+            }
             b.schedule_redraw(&handle);
             // Someone switched back. The other terminal turned every output
             // on, so ours are, too.
@@ -641,6 +694,8 @@ fn device_added(state: &mut Reika, node: DrmNode, path: &Path) {
     state.shm_state.update_formats(shm);
     tracing::info!(%node, render_node = ?render_node, "GPU ready");
     device.node = node;
+    // After Smithay has saved them for the restore, before the first frame.
+    clear_colors(&kept_fd);
     if let Some(b) = kms(state) {
         b.device = Some(device);
         b.drm_fd = Some(kept_fd);
@@ -1107,13 +1162,13 @@ fn property_value(
     property(drm, conn, name).map(|(_, v)| v)
 }
 
-/// A connector property's handle and current raw value.
+/// An object's property's handle and current raw value.
 fn property(
     drm: &impl smithay::reexports::drm::control::Device,
-    conn: connector::Handle,
+    object: impl smithay::reexports::drm::control::ResourceHandle,
     name: &str,
 ) -> Option<(property::Handle, u64)> {
-    let props = drm.get_properties(conn).ok()?;
+    let props = drm.get_properties(object).ok()?;
     let (handles, values) = props.as_props_and_values();
     handles.iter().zip(values).find_map(|(h, v)| {
         let info = drm.get_property(*h).ok()?;
