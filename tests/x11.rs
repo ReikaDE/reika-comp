@@ -8,7 +8,10 @@ mod common;
 
 use std::time::Duration;
 
-use common::*;
+use common::{
+    clipboard::{Device, Kind, Pipe, TEXT},
+    *,
+};
 use reika_comp::{Reika, focus::KeyboardFocus, shell::ReikaWindow};
 use smithay::{
     reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::Activated,
@@ -16,9 +19,12 @@ use smithay::{
 };
 use x11rb::{
     connection::Connection,
-    protocol::xproto::{
-        AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConfigureWindowAux, ConnectionExt,
-        CreateWindowAux, EventMask, PropMode, WindowClass,
+    protocol::{
+        Event,
+        xproto::{
+            AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConfigureWindowAux, ConnectionExt,
+            CreateWindowAux, EventMask, PropMode, SELECTION_NOTIFY_EVENT, SelectionNotifyEvent, WindowClass,
+        },
     },
     rust_connection::RustConnection,
     wrapper::ConnectionExt as _,
@@ -840,4 +846,318 @@ fn x11_windows_are_captured_also_while_hidden() {
     assert_eq!(f.finish(&mut c, &frame).ready, 1);
     assert!(buffer.pixels().contains(&0xff99_3311));
     f.assert_hidden(&window, Hidden::Minimized);
+}
+
+// Copying and pasting between X11 and Wayland programs. Nothing of this
+// worked before: only X11's half was there.
+
+/// An X11 program with a window that has the keyboard, and a Wayland one.
+struct Both {
+    f: Fixture,
+    x: X,
+    id: u32,
+    c: TestClient,
+    w: TestWindow,
+    device: Device,
+    kind: Kind,
+    /// What the X11 program has copied.
+    text: String,
+    /// What it got when it pasted: nothing, if it was refused.
+    pasted: Option<Option<String>>,
+}
+
+impl Both {
+    fn new(kind: Kind) -> Both {
+        let mut f = Fixture::new(&["1920x1080"]);
+        let x = X::connect(f.start_xwayland());
+        let mut c = f.client();
+        let device = c.selection_device(kind);
+        let w = c.toplevel(true);
+        f.roundtrip(&mut c);
+        for _ in 0..2 {
+            c.ack_and_draw(&w, Some((300, 200)), 0xffff_0000);
+            f.roundtrip(&mut c);
+        }
+        let id = x.window((0, 0), (400, 300), false);
+        x.map(id);
+        assert!(f.pump_until(WAIT, mapped(id)));
+        let mut t = Both {
+            f,
+            x,
+            id,
+            c,
+            w,
+            device,
+            kind,
+            text: String::new(),
+            pasted: None,
+        };
+        t.focus_x11();
+        t
+    }
+
+    fn selection(&self) -> u32 {
+        match self.kind {
+            Kind::Clipboard => self.x.atom("CLIPBOARD"),
+            Kind::Primary => AtomEnum::PRIMARY.into(),
+        }
+    }
+
+    fn focus_x11(&mut self) {
+        let window = x11_window(&self.f.state, self.id).unwrap();
+        self.f.state.activate(&window);
+        self.run(|_| false, 100);
+        assert!(self.f.state.keyboard_focus().is_some_and(|f| f.x11().is_some()));
+    }
+
+    fn focus_wayland(&mut self) {
+        let window = self.f.window(&self.w);
+        self.f.state.activate(&window);
+        self.run(|_| false, 100);
+        assert!(self.c.state.keyboard_focus.is_some());
+    }
+
+    /// Runs all three programs until `done`, for some milliseconds at most.
+    fn run(&mut self, mut done: impl FnMut(&mut Both) -> bool, ms: u64) -> bool {
+        let start = std::time::Instant::now();
+        while start.elapsed() < Duration::from_millis(ms) {
+            self.f.pump_until(Duration::from_millis(2), |_| false);
+            self.f.roundtrip(&mut self.c);
+            while let Some(event) = self.x.conn.poll_for_event().unwrap() {
+                self.x11_event(event);
+            }
+            if done(self) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn x11_event(&mut self, event: Event) {
+        let conn = &self.x.conn;
+        let utf8 = self.x.atom("UTF8_STRING");
+        match event {
+            Event::SelectionRequest(r) => {
+                let targets = self.x.atom("TARGETS");
+                if r.target == targets {
+                    conn.change_property32(
+                        PropMode::REPLACE,
+                        r.requestor,
+                        r.property,
+                        AtomEnum::ATOM,
+                        &[targets, utf8],
+                    )
+                } else {
+                    let text = self.text.as_bytes();
+                    conn.change_property8(PropMode::REPLACE, r.requestor, r.property, utf8, text)
+                }
+                .unwrap();
+                let answer = SelectionNotifyEvent {
+                    response_type: SELECTION_NOTIFY_EVENT,
+                    sequence: 0,
+                    time: r.time,
+                    requestor: r.requestor,
+                    selection: r.selection,
+                    target: r.target,
+                    property: r.property,
+                };
+                conn.send_event(false, r.requestor, EventMask::NO_EVENT, answer)
+                    .unwrap();
+                conn.flush().unwrap();
+            }
+            Event::SelectionNotify(n) => {
+                let none: u32 = AtomEnum::NONE.into();
+                self.pasted = Some((n.property != none).then(|| {
+                    let reply = conn
+                        .get_property(true, self.id, n.property, AtomEnum::ANY, 0, 1 << 16)
+                        .unwrap()
+                        .reply()
+                        .unwrap();
+                    String::from_utf8(reply.value).unwrap()
+                }));
+            }
+            _ => {}
+        }
+    }
+
+    /// The X11 program copies.
+    fn x11_copy(&mut self, text: &str) {
+        self.text = text.into();
+        let (id, selection) = (self.id, self.selection());
+        self.x
+            .conn
+            .set_selection_owner(id, selection, x11rb::CURRENT_TIME)
+            .unwrap();
+        self.x.conn.flush().unwrap();
+        self.run(|_| false, 200);
+    }
+
+    /// What the X11 program gets when it pastes.
+    fn x11_paste(&mut self) -> Option<String> {
+        self.pasted = None;
+        let (utf8, property) = (self.x.atom("UTF8_STRING"), self.x.atom("PASTED"));
+        let selection = self.selection();
+        self.x
+            .conn
+            .convert_selection(self.id, selection, utf8, property, x11rb::CURRENT_TIME)
+            .unwrap();
+        self.x.conn.flush().unwrap();
+        assert!(self.run(|t| t.pasted.is_some(), 5000), "an answer");
+        self.pasted.take().unwrap()
+    }
+
+    /// Waits for the end of a paste.
+    fn finish(&mut self, mut pipe: Pipe) -> String {
+        let done = self.run(
+            |_| {
+                pipe.read();
+                pipe.done
+            },
+            5000,
+        );
+        assert!(done, "the pipe is closed; {} bytes", pipe.data.len());
+        String::from_utf8(pipe.data).unwrap()
+    }
+}
+
+#[test]
+fn x11_text_can_be_pasted_into_wayland_programs() {
+    for kind in Kind::ALL {
+        let mut t = Both::new(kind);
+        // The second is longer than a pipe holds.
+        for text in ["from X11 \u{65e5}\u{672c}", &"long ".repeat(40_000), "again"] {
+            t.focus_x11();
+            t.x11_copy(text);
+            t.focus_wayland();
+            let (offer, types) = t.c.offer(kind).expect("an offer");
+            assert!(types.iter().any(|t| t == TEXT), "{kind:?}: {types:?}");
+            for _ in 0..2 {
+                let pipe = t.c.receive(&offer);
+                assert!(t.finish(pipe) == text, "{kind:?}: {} bytes", text.len());
+            }
+        }
+    }
+}
+
+#[test]
+fn wayland_text_can_be_pasted_into_x11_programs() {
+    for kind in Kind::ALL {
+        let mut t = Both::new(kind);
+        t.focus_x11();
+        assert_eq!(t.x11_paste(), None, "{kind:?}: nothing was copied");
+        for text in ["from Wayland \u{65e5}\u{672c}", "again"] {
+            t.focus_wayland();
+            t.c.copy(&t.device, text);
+            t.run(|_| false, 100);
+            t.focus_x11();
+            assert_eq!(t.x11_paste().as_deref(), Some(text), "{kind:?}");
+            assert_eq!(t.x11_paste().as_deref(), Some(text), "{kind:?}: again");
+        }
+        // Not without the keyboard.
+        t.focus_wayland();
+        assert_eq!(
+            t.x11_paste(),
+            None,
+            "{kind:?}: a Wayland program has the keyboard"
+        );
+        // And not after it was taken back.
+        t.c.clear_selection(&t.device);
+        t.run(|_| false, 100);
+        t.focus_x11();
+        assert_eq!(t.x11_paste(), None, "{kind:?}: taken back");
+        let owner = t.x.conn.get_selection_owner(t.selection()).unwrap();
+        assert_eq!(
+            owner.reply().unwrap().owner,
+            x11rb::NONE,
+            "{kind:?}: nothing to paste"
+        );
+    }
+}
+
+#[test]
+fn the_last_copy_counts_whoever_made_it() {
+    for kind in Kind::ALL {
+        let mut t = Both::new(kind);
+        t.focus_wayland();
+        t.c.copy(&t.device, "one");
+        t.run(|_| false, 100);
+        t.focus_x11();
+        t.x11_copy("two");
+        assert_eq!(t.c.state.clipboard.cancelled, 1, "{kind:?}");
+        t.focus_wayland();
+        let (offer, _) = t.c.offer(kind).unwrap();
+        let pipe = t.c.receive(&offer);
+        assert_eq!(t.finish(pipe), "two", "{kind:?}");
+        t.c.copy(&t.device, "three");
+        t.run(|_| false, 100);
+        t.focus_x11();
+        assert_eq!(t.x11_paste().as_deref(), Some("three"), "{kind:?}");
+
+        // It goes with the X11 program that made it.
+        t.x11_copy("four");
+        let (id, selection) = (x11rb::NONE, t.selection());
+        t.x.conn
+            .set_selection_owner(id, selection, x11rb::CURRENT_TIME)
+            .unwrap();
+        t.x.conn.flush().unwrap();
+        t.run(|_| false, 200);
+        t.focus_wayland();
+        assert!(t.c.offer(kind).is_none(), "{kind:?}");
+    }
+}
+
+/// A program that keeps an old offer must not get what is copied later,
+/// when it does not have the keyboard.
+#[test]
+fn an_old_offer_gets_nothing_that_x11_copied_later() {
+    for kind in Kind::ALL {
+        let mut t = Both::new(kind);
+        t.x11_copy("old");
+        t.focus_wayland();
+        let (old, _) = t.c.offer(kind).unwrap();
+        t.focus_x11();
+        t.x11_copy("secret");
+        let pipe = t.c.receive(&old);
+        assert_eq!(t.finish(pipe), "", "{kind:?}");
+        // The new one is for whoever gets the keyboard.
+        t.focus_wayland();
+        let (new, _) = t.c.offer(kind).unwrap();
+        let pipe = t.c.receive(&old);
+        assert_eq!(t.finish(pipe), "", "{kind:?}");
+        let pipe = t.c.receive(&new);
+        assert_eq!(t.finish(pipe), "secret", "{kind:?}");
+    }
+}
+
+#[test]
+fn nothing_is_pasted_from_x11_or_into_it_while_locked() {
+    for kind in Kind::ALL {
+        let mut t = Both::new(kind);
+        t.x11_copy("secret");
+        t.focus_wayland();
+        let (offer, _) = t.c.offer(kind).unwrap();
+        let (mut locker, lock, _) = t.f.lock(0xff00_ff00);
+        let pipe = t.c.receive(&offer);
+        assert_eq!(t.finish(pipe), "", "{kind:?}: locked");
+        lock.unlock_and_destroy();
+        t.f.roundtrip(&mut locker);
+        t.focus_wayland();
+        let (offer, _) = t.c.offer(kind).unwrap();
+        let pipe = t.c.receive(&offer);
+        assert_eq!(t.finish(pipe), "secret", "{kind:?}: unlocked");
+
+        t.c.copy(&t.device, "from Wayland");
+        t.run(|_| false, 100);
+        t.focus_x11();
+        let (mut locker, lock, _) = t.f.lock(0xff00_ff00);
+        assert_eq!(t.x11_paste(), None, "{kind:?}: locked");
+        lock.unlock_and_destroy();
+        t.f.roundtrip(&mut locker);
+        t.focus_x11();
+        assert_eq!(
+            t.x11_paste().as_deref(),
+            Some("from Wayland"),
+            "{kind:?}: unlocked"
+        );
+    }
 }

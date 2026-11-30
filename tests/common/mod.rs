@@ -7,6 +7,7 @@
 #![allow(dead_code)]
 
 pub mod capture;
+pub mod clipboard;
 pub mod displays;
 pub mod lock;
 pub mod power;
@@ -530,8 +531,7 @@ pub struct ClientState {
     pub lock: lock::LockEvents,
     pub power: power::PowerEvents,
     pub presentation: presentation::PresentationEvents,
-    /// Selections offered (`wl_data_device.selection`).
-    pub selections: u32,
+    pub clipboard: clipboard::ClipboardEvents,
     /// Keys held (evdev codes) at the last `wl_keyboard.enter`.
     pub enter_keys: Vec<u32>,
     /// Depressed modifiers, latest.

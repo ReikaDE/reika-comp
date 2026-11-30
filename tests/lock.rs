@@ -784,7 +784,7 @@ fn programs_have_no_clipboard_while_locked() {
     let mut f = Fixture::new(&["1280x800"]);
     let mut c = f.client();
     window(&mut f, &mut c);
-    let offers = |c: &TestClient| c.state.selections;
+    let offers = |c: &TestClient| c.state.clipboard.offered;
     c.data_device();
     f.roundtrip(&mut c);
     let seat = f.state.seat.clone();
@@ -793,7 +793,7 @@ fn programs_have_no_clipboard_while_locked() {
             &f.state.display_handle,
             &seat,
             vec!["text/plain".into()],
-            (),
+            0,
         );
     };
     offer(&mut f);

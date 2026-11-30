@@ -149,6 +149,8 @@ pub struct Reika {
     pub layer_shell_state: smithay::wayland::shell::wlr_layer::WlrLayerShellState,
     pub xwayland_shell_state: smithay::wayland::xwayland_shell::XWaylandShellState,
     pub xwm: Option<smithay::xwayland::X11Wm>,
+    /// Counts what X11 programs copied, to tell their selections apart.
+    pub x11_selections: u64,
     /// X display number once Xwayland is ready.
     pub xdisplay: Option<u32>,
     pub xdg_activation_state: smithay::wayland::xdg_activation::XdgActivationState,
@@ -370,6 +372,7 @@ impl Reika {
                 &dh_for_xwayland,
             ),
             xwm: None,
+            x11_selections: 0,
             xdisplay: None,
             xdg_activation_state,
             shortcuts_inhibit_state,

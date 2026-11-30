@@ -3,6 +3,8 @@
 
 //! Seat, clipboard, primary selection, and drag and drop.
 
+use std::os::fd::OwnedFd;
+
 use smithay::{
     input::{
         Seat, SeatHandler, SeatState,
@@ -12,9 +14,15 @@ use smithay::{
     reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
     utils::{Logical, Point, Serial},
     wayland::selection::{
-        SelectionHandler,
-        data_device::{DataDeviceHandler, DataDeviceState, WaylandDndGrabHandler, set_data_device_focus},
-        primary_selection::{PrimarySelectionHandler, PrimarySelectionState, set_primary_focus},
+        SelectionHandler, SelectionSource, SelectionTarget,
+        data_device::{
+            DataDeviceHandler, DataDeviceState, WaylandDndGrabHandler,
+            current_data_device_selection_userdata, set_data_device_focus,
+        },
+        primary_selection::{
+            PrimarySelectionHandler, PrimarySelectionState, current_primary_selection_userdata,
+            set_primary_focus,
+        },
     },
 };
 
@@ -56,7 +64,43 @@ impl SeatHandler for Reika {
 }
 
 impl SelectionHandler for Reika {
-    type SelectionUserData = ();
+    /// Which of the X11 programs' selections it is (`Reika::x11_selections`).
+    type SelectionUserData = u64;
+
+    /// A Wayland program copied something: X11 programs may paste it.
+    fn new_selection(&mut self, ty: SelectionTarget, source: Option<SelectionSource>, _seat: Seat<Self>) {
+        if let Some(xwm) = &mut self.xwm
+            && let Err(e) = xwm.new_selection(ty, source.map(|s| s.mime_types()))
+        {
+            tracing::warn!(?ty, "offering a selection to X11: {e}");
+        }
+    }
+
+    /// A Wayland program pastes what an X11 one copied.
+    fn send_selection(
+        &mut self,
+        ty: SelectionTarget,
+        mime_type: String,
+        fd: OwnedFd,
+        seat: Seat<Self>,
+        id: &u64,
+    ) {
+        // X11 sends what is selected now. With an old offer, a program
+        // without the keyboard would get what was copied later.
+        let current = match ty {
+            SelectionTarget::Clipboard => current_data_device_selection_userdata(&seat).map(|id| *id),
+            SelectionTarget::Primary => current_primary_selection_userdata(&seat).map(|id| *id),
+        };
+        if current != Some(*id) || self.is_locked() {
+            tracing::debug!(?ty, "an old selection, or the session is locked; nothing is sent");
+            return;
+        }
+        if let Some(xwm) = &mut self.xwm
+            && let Err(e) = xwm.send_selection(ty, mime_type, fd)
+        {
+            tracing::warn!(?ty, "pasting from X11: {e}");
+        }
+    }
 }
 
 impl DataDeviceHandler for Reika {

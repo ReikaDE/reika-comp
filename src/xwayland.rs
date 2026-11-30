@@ -491,12 +491,14 @@ impl XwmHandler for Reika {
     }
 
     fn new_selection(&mut self, _xwm: XwmId, selection: SelectionTarget, mime_types: Vec<String>) {
+        self.x11_selections += 1;
+        let id = self.x11_selections;
         match selection {
             SelectionTarget::Clipboard => {
-                set_data_device_selection(&self.display_handle, &self.seat, mime_types, ())
+                set_data_device_selection(&self.display_handle, &self.seat, mime_types, id)
             }
             SelectionTarget::Primary => {
-                set_primary_selection(&self.display_handle, &self.seat, mime_types, ())
+                set_primary_selection(&self.display_handle, &self.seat, mime_types, id)
             }
         }
     }
