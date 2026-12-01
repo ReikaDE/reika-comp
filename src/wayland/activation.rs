@@ -55,7 +55,10 @@ impl XdgActivationHandler for Reika {
         let Some(window) = self.find_window(&surface) else {
             return;
         };
-        if data.timestamp.elapsed() < TOKEN_LIFETIME {
+        if !self.may_take_focus(&window) {
+            tracing::info!("not activated over a question while logging out; marked urgent");
+            window.data().urgent = true;
+        } else if data.timestamp.elapsed() < TOKEN_LIFETIME {
             tracing::info!(title = window.title(), "activation granted");
             window.data().urgent = false;
             self.activate(&window);

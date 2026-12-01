@@ -263,7 +263,23 @@ impl Reika {
                 );
             }
         }
-        self.focus_window(Some(&window), SERIAL_COUNTER.next_serial());
+        self.focus_new(&window);
+    }
+
+    /// Focuses a new window, unless the user is answering a question of
+    /// another program while logging out: the next key could answer the
+    /// wrong one. Then it stays behind that, next in Alt+Tab.
+    pub fn focus_new(&mut self, window: &ReikaWindow) {
+        if self.may_take_focus(window) {
+            self.focus_window(Some(window), SERIAL_COUNTER.next_serial());
+            return;
+        }
+        window.data().urgent = true;
+        let at = self.focus_order.len().min(1);
+        self.focus_order.insert(at, window.clone());
+        if let Some(focused) = self.focused_window() {
+            self.raise(&focused);
+        }
     }
 
     /// Tells every Wayland surface the scale of the output it is mostly on

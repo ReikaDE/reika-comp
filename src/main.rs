@@ -6,7 +6,7 @@ use std::time::Duration;
 use reika_comp::{
     Options, Reika,
     backend::{self, headless::OutputSpec},
-    limits, logging, signals,
+    limits, logging, session, signals,
 };
 use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
 
@@ -34,6 +34,7 @@ Environment:
   REIKA_CONFIG_DIR           Use DIR/comp/config.toml instead of ~/.config/reika/...
   REIKA_SCALE                Nested output scale (default 1)
   REIKA_XKB_LAYOUT, REIKA_XKB_MODEL   Keyboard layout and model, over the settings
+  REIKA_SESSION_FD           Set by reika-session: its connection to the compositor
   RUST_LOG                   Log filter (default info)
 ";
 
@@ -91,6 +92,8 @@ fn parse_args() -> Result<Args, String> {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Safety: nothing else runs yet.
+    let session = unsafe { session::inherit() };
     let mut args = match parse_args() {
         Ok(args) => args,
         Err(e) => {
@@ -121,6 +124,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         event_loop.get_signal(),
         &args.options,
     );
+    match session {
+        Some(Ok(socket)) => session::init(&event_loop.handle(), &mut state, socket)?,
+        Some(Err(e)) => tracing::error!("{}: {e}; going on without the session", session::VARIABLE),
+        None => {}
+    }
 
     match backend.as_str() {
         "winit" => {
@@ -166,6 +174,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // it (previous attempt: no clients at all when Xwayland failed).
     let commands = args.commands.clone();
     let start_programs = move |state: &mut Reika, _display: Option<u32>| {
+        state.report_ready();
         for command in &commands {
             state.spawn(command);
         }

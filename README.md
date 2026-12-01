@@ -80,7 +80,8 @@ cargo build --release
 It drives the monitors of the GPU that showed the boot console
 (`REIKA_DRM_DEVICE=/dev/dri/cardN` picks another), each at its preferred
 resolution and highest refresh rate, with a scale from its pixel density,
-left to right. Ctrl+Alt+F*n* switches terminals; Ctrl+Alt+Backspace quits.
+left to right. Ctrl+Alt+F*n* switches terminals; Ctrl+Alt+Backspace quits
+(or logs out, if `reika-session` started it).
 Without a layout in the settings, the keyboard is the system's (as set
 with `localectl`). A console login sets no cursor theme: set it under
 `[cursor]` in the settings. It refuses to start inside a

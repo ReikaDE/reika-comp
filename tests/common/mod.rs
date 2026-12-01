@@ -491,6 +491,8 @@ pub struct WindowEvents {
     /// The last serial acknowledged (acknowledging one twice is an error).
     pub acked: Option<u32>,
     pub closed: bool,
+    /// How often it was asked to close.
+    pub closes: u32,
 }
 
 pub struct TestWindow {
@@ -1565,7 +1567,10 @@ impl Dispatch<xdg_toplevel::XdgToplevel, usize> for ClientState {
             xdg_toplevel::Event::ConfigureBounds { width, height } => {
                 w.pending.bounds = Some((width, height))
             }
-            xdg_toplevel::Event::Close => w.closed = true,
+            xdg_toplevel::Event::Close => {
+                w.closed = true;
+                w.closes += 1;
+            }
             _ => {}
         }
     }

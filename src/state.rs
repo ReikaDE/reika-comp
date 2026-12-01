@@ -81,6 +81,7 @@ pub struct Reika {
     pub workspaces: crate::wayland::workspace::WorkspaceState,
     pub window_lists: crate::wayland::window_list::WindowListState,
     pub lock: crate::lock::LockState,
+    pub session: crate::session::SessionLink,
     pub idle: crate::idle::IdleState,
     pub power: crate::power::PowerState,
     pub capture: crate::capture::CaptureState,
@@ -327,6 +328,7 @@ impl Reika {
             workspaces: crate::wayland::workspace::WorkspaceState::new(&dh_for_xwayland),
             window_lists: crate::wayland::window_list::WindowListState::new(&dh_for_xwayland),
             lock: crate::lock::LockState::new(&dh_for_xwayland),
+            session: Default::default(),
             idle,
             power: crate::power::PowerState::new(&dh_for_xwayland),
             capture: crate::capture::CaptureState::new(&dh_for_xwayland),
@@ -440,6 +442,7 @@ impl Reika {
         }
         self.refresh_power();
         self.refresh_lock();
+        self.refresh_session();
         self.refresh_idle();
         self.refresh_output_management();
         self.refresh_workspaces();
@@ -470,34 +473,14 @@ impl Reika {
     /// cursor theme in started programs).
     pub fn spawn(&self, command: &str) {
         let mut child = std::process::Command::new("/bin/sh");
-        match self.xdisplay {
-            Some(n) => child.env("DISPLAY", format!(":{n}")),
-            None => child.env_remove("DISPLAY"),
-        };
-        // Without a socket (tests), nothing may reach the session that the
-        // compositor was started in: a locker would lock that one. Unset,
-        // programs try `wayland-0`.
-        match &self.socket_name {
-            Some(socket) => child.env("WAYLAND_DISPLAY", socket),
-            None => child.env("WAYLAND_DISPLAY", "/nonexistent/wayland"),
-        };
-        let cursors = self.cursors.borrow();
-        let child = child
-            .arg("-c")
-            .arg(command)
-            .env("XCURSOR_THEME", &cursors.theme)
-            .env("XCURSOR_SIZE", cursors.size.to_string())
-            .env_remove("WAYLAND_SOCKET")
-            .env("XDG_SESSION_TYPE", "wayland")
-            // X11 programs reach the input method through XIM (fcitx5's
-            // server); Wayland ones use text-input-v3, so GTK_IM_MODULE and
-            // QT_IM_MODULE are left alone. Qt 6 has no XIM: see below.
-            .env(
-                "XMODIFIERS",
-                std::env::var("XMODIFIERS").unwrap_or_else(|_| "@im=fcitx".into()),
-            )
-            .envs(qt_im_modules());
-        let child = limits::restore_in(child).spawn();
+        child.arg("-c").arg(command);
+        for (name, value) in self.program_environment() {
+            match value {
+                Some(value) => child.env(name, value),
+                None => child.env_remove(name),
+            };
+        }
+        let child = limits::restore_in(&mut child).spawn();
         match child {
             Ok(mut child) => {
                 tracing::info!(command, pid = child.id(), "started");
@@ -522,14 +505,4 @@ pub struct ClientState {
 impl ClientData for ClientState {
     fn initialized(&self, _client_id: ClientId) {}
     fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {}
-}
-
-/// Qt 6's input methods, first usable one first: `text-input-v3` on
-/// Wayland, else (XWayland, where Qt 6 has no XIM) fcitx5's own plugin.
-/// Nothing when the user chose one.
-fn qt_im_modules() -> Option<(&'static str, &'static str)> {
-    let chosen = ["QT_IM_MODULE", "QT_IM_MODULES"]
-        .iter()
-        .any(|v| std::env::var_os(v).is_some());
-    (!chosen).then_some(("QT_IM_MODULES", "wayland;fcitx"))
 }

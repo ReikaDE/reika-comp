@@ -250,7 +250,7 @@ impl XwmHandler for Reika {
                 false,
             );
             self.fullscreen(&window, Some(output));
-            self.focus_window(Some(&window), SERIAL_COUNTER.next_serial());
+            self.focus_new(&window);
             return;
         }
         let fullscreen = x.is_fullscreen();
@@ -463,7 +463,7 @@ impl XwmHandler for Reika {
             return;
         }
         let focus_is_x11 = self.keyboard_focus().is_some_and(|f| f.x11().is_some());
-        if focus_is_x11 {
+        if focus_is_x11 && self.may_take_focus(&window) {
             self.activate(&window);
         } else {
             window.data().urgent = true;

@@ -227,7 +227,9 @@ locker = "swaylock -f"
 #                                 keyboard can then run it, and the key never
 #                                 reaches the password field
 #   lock                          Lock the session ([session] locker)
-#   quit                          Quit the compositor
+#   quit                          Quit the compositor. If reika-session
+#                                 started it: log out, which asks every
+#                                 window to close, and waits for them
 #   none                          No binding: removes one set in a lower layer
 #
 # Keys bound here go to the compositor, not to the focused program. While

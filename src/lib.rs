@@ -25,6 +25,7 @@ pub mod privilege;
 pub mod render;
 pub mod screenshot;
 pub mod script;
+pub mod session;
 pub mod shell;
 pub mod signals;
 pub mod state;

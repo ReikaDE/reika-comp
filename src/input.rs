@@ -252,6 +252,10 @@ impl Reika {
                     }
                 }
             }
+            // A new program would have to be asked to close as well.
+            Action::Spawn(command) if self.logging_out() => {
+                tracing::info!(command, "not started while logging out")
+            }
             Action::Spawn(command) | Action::SpawnLocked(command) => self.spawn(&command),
             Action::Lock => self.start_locker(),
             Action::SwitchVt(vt) => self.backend.change_vt(vt),
@@ -273,7 +277,7 @@ impl Reika {
                     self.activate(&window);
                 }
             }
-            Action::Quit => self.loop_signal.stop(),
+            Action::Quit => self.quit(),
         }
     }
 
