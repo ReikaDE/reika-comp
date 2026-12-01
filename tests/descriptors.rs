@@ -300,6 +300,12 @@ fn programs_start_with_the_original_limit() {
         let mut numbers = line.split_whitespace().filter_map(|w| w.parse::<u64>().ok());
         (numbers.next().unwrap(), numbers.next().unwrap())
     };
+    // If this fails, the log says what went wrong (the only test in this
+    // process, whose output is shown then).
+    tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .with_writer(io::stderr)
+        .init();
     assert_eq!(limits("self"), (SOFT, HARD));
     reika_comp::limits::raise();
     assert_eq!(limits("self"), (HARD, HARD));
@@ -317,14 +323,25 @@ fn programs_start_with_the_original_limit() {
     unsafe { std::env::set_var("PATH", format!("{}:{path}", dir.path().display())) };
 
     let mut f = Fixture::new(&["640x480"]);
-    reika_comp::xwayland::start(&mut f.state, |_, _| {});
+    // Nothing runs the event loop here, so only an error calls this.
+    let failed = std::rc::Rc::new(std::cell::Cell::new(false));
+    let set_failed = failed.clone();
+    reika_comp::xwayland::start(&mut f.state, move |_, _| set_failed.set(true));
+    assert!(!failed.get(), "Xwayland's stand-in did not start (see the log)");
     let program_limits = dir.path().join("program-limits");
     f.state.spawn(&write_limits(&program_limits));
     let expected = format!("{SOFT}\n{HARD}\n");
     for file in [&xwayland_limits, &program_limits] {
-        wait_for(&format!("{expected:?} in {file:?}"), || {
-            fs::read_to_string(file).is_ok_and(|text| text == expected)
-        });
+        let start = Instant::now();
+        loop {
+            let text = fs::read_to_string(file);
+            if text.as_ref().is_ok_and(|text| *text == expected) {
+                break;
+            }
+            let late = start.elapsed() >= WAIT;
+            assert!(!late, "{file:?} has {text:?}, not {expected:?}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
     assert_eq!(limits("self"), (HARD, HARD), "still raised");
 }
