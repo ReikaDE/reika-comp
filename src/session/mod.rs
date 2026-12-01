@@ -450,10 +450,13 @@ impl Reika {
     }
 
     /// Whether a program's window may get the keyboard without the user
-    /// choosing it.
+    /// choosing it. A dialog of another program may if it belongs to one
+    /// of the question's program (a portal's file picker).
     pub fn may_take_focus(&self, window: &ReikaWindow) -> bool {
-        self.focused_question()
-            .is_none_or(|question| question == *window || same_program(&question, window))
+        self.focused_question().is_none_or(|question| {
+            let allowed = |w: &ReikaWindow| question == *w || same_program(&question, w);
+            allowed(window) || self.ancestors(window).iter().any(allowed)
+        })
     }
 
     /// Runs after every round: tells the session what is still open, or

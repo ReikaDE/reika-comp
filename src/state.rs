@@ -155,6 +155,7 @@ pub struct Reika {
     /// X display number once Xwayland is ready.
     pub xdisplay: Option<u32>,
     pub xdg_activation_state: smithay::wayland::xdg_activation::XdgActivationState,
+    pub xdg_foreign_state: smithay::wayland::xdg_foreign::XdgForeignState,
     pub shortcuts_inhibit_state: smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState,
     /// The input method's candidate popup (drawn above every layer).
     pub im_popup: Option<smithay::wayland::input_method::PopupSurface>,
@@ -240,6 +241,9 @@ impl Reika {
         smithay::wayland::security_context::SecurityContextState::new::<Self, _>(&dh, privilege::unsandboxed);
         let dh_for_xwayland = dh.clone();
         let xdg_activation_state = smithay::wayland::xdg_activation::XdgActivationState::new::<Self>(&dh);
+        // Also for sandboxed programs: a window of another program can only
+        // be named by its handle, which cannot be guessed.
+        let xdg_foreign_state = smithay::wayland::xdg_foreign::XdgForeignState::new::<Self>(&dh);
         crate::wayland::tearing::init(&dh);
         smithay::wayland::text_input::TextInputManagerState::new::<Self>(&dh);
         smithay::wayland::input_method::InputMethodManagerState::new::<Self, _>(&dh, privilege::unsandboxed);
@@ -377,6 +381,7 @@ impl Reika {
             x11_selections: 0,
             xdisplay: None,
             xdg_activation_state,
+            xdg_foreign_state,
             shortcuts_inhibit_state,
             last_button_serial: None,
             im_popup: None,
@@ -440,6 +445,7 @@ impl Reika {
         for desk in &mut self.desks {
             desk.hidden.retain(|(w, _)| w.alive());
         }
+        self.refresh_dialogs();
         self.refresh_power();
         self.refresh_lock();
         self.refresh_session();

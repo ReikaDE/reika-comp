@@ -196,22 +196,9 @@ impl Reika {
 
     /// The window a dialog belongs to.
     fn listed_parent(&self, listed: &Listed) -> Option<u64> {
-        let is_parent: Box<dyn Fn(&ReikaWindow) -> bool> = match (listed.window.xdg(), listed.window.x11()) {
-            (Some(toplevel), _) => {
-                let parent = toplevel.parent()?;
-                Box::new(move |w| w.has_surface(&parent))
-            }
-            (None, Some(x)) => {
-                let parent = x.is_transient_for()?;
-                Box::new(move |w| w.x11().is_some_and(|x| x.window_id() == parent))
-            }
-            (None, None) => return None,
-        };
-        self.window_lists
-            .listed
-            .iter()
-            .find(|l| l.id != listed.id && is_parent(&l.window))
-            .map(|l| l.id)
+        let parent = self.parent_of(&listed.window)?;
+        let mut listed = self.window_lists.listed.iter();
+        listed.find(|l| l.window == parent).map(|l| l.id)
     }
 
     /// The window of an `ext-foreign-toplevel-list-v1` handle.

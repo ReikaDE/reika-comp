@@ -50,6 +50,12 @@ impl FractionalScaleHandler for Reika {
     }
 }
 
+impl smithay::wayland::xdg_foreign::XdgForeignHandler for Reika {
+    fn xdg_foreign_state(&mut self) -> &mut smithay::wayland::xdg_foreign::XdgForeignState {
+        &mut self.xdg_foreign_state
+    }
+}
+
 impl smithay::wayland::pointer_constraints::PointerConstraintsHandler for Reika {
     fn new_constraint(
         &mut self,

@@ -254,6 +254,56 @@ fn nothing_takes_the_keyboard_from_a_question() {
     assert_eq!(focused(&f), "new");
 }
 
+/// A portal's file picker, to save before logging out.
+#[test]
+fn another_programs_dialog_needs_the_questions_program() {
+    let focused = |f: &Fixture| f.state.focused_window().map(|w| w.title()).unwrap_or_default();
+    // From the main window, the question, or a third program's window.
+    for (exporter, allowed) in [
+        ("main", true),
+        ("question", true),
+        ("other", false),
+        ("none", false),
+    ] {
+        let mut f = Fixture::new(&["1280x720"]);
+        let session = connected(&mut f);
+        let (mut app, mut third, mut portal) = (f.client(), f.client(), f.client());
+        let other = window(&mut f, &mut third, "other");
+        let main = window(&mut f, &mut app, "main");
+        ask(&mut f, &session, Request::CloseWindows { id: 1 });
+        let question = window(&mut f, &mut app, "question");
+        assert_eq!(focused(&f), "question");
+
+        let picker = portal.toplevel(true);
+        picker.toplevel.set_title("picker".into());
+        f.roundtrip(&mut portal);
+        let (client, exported) = match exporter {
+            "main" => (&mut app, Some(&main)),
+            "question" => (&mut app, Some(&question)),
+            _ => (&mut third, (exporter == "other").then_some(&other)),
+        };
+        let _exported = exported.map(|w| client.export(w));
+        f.roundtrip(client);
+        let _imported = client.state.foreign_handles.pop().map(|handle| {
+            let imported = portal.import(&handle);
+            imported.set_parent_of(&picker.surface);
+            imported
+        });
+        f.roundtrip(&mut portal);
+        for _ in 0..2 {
+            portal.ack_and_draw(&picker, Some((200, 100)), RED);
+            f.roundtrip(&mut portal);
+        }
+        let expected = if allowed { "picker" } else { "question" };
+        assert_eq!(focused(&f), expected, "{exporter}");
+        let last = f.windows().last().unwrap().title();
+        assert_eq!(last, expected, "{exporter}: on top");
+        let all = f.state.all_windows();
+        let picker = all.iter().find(|w| w.title() == "picker").unwrap();
+        assert_eq!(picker.data().urgent, !allowed, "{exporter}");
+    }
+}
+
 #[test]
 fn what_is_open_is_shown_once() {
     for how in Hidden::ALL {

@@ -17,11 +17,15 @@
 //! - **The candidate popup** is drawn by the compositor above every layer
 //!   (spike S1b: a window's candidates fell under the panel), below the
 //!   text cursor, above it where there is no room below, and kept on the
-//!   output.
+//!   output. Clicks and touches go to it, and the text field keeps the
+//!   keyboard. (Clicks still close a program's own menu that grabs them.)
 
 use smithay::{
     backend::input::{Event, InputEvent, KeyState, KeyboardKeyEvent},
-    desktop::{PopupManager, layer_map_for_output, utils::bbox_from_surface_tree},
+    desktop::{
+        PopupManager, WindowSurfaceType, layer_map_for_output,
+        utils::{bbox_from_surface_tree, under_from_surface_tree},
+    },
     input::keyboard::FilterResult,
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::{Logical, Point, Rectangle, SERIAL_COUNTER},
@@ -164,6 +168,18 @@ impl Reika {
                 .location
         });
         Some(self.surface_origin(&parent)? + own)
+    }
+
+    /// The surface of the candidate popup at a point, and its origin. Only
+    /// where it is drawn: on the output with its top-left.
+    pub fn candidates_under(&self, pos: Point<f64, Logical>) -> Option<(WlSurface, Point<f64, Logical>)> {
+        let popup = self.im_popup.as_ref().filter(|p| p.alive())?;
+        let loc = self.im_popup_location()?;
+        let mut outputs = self.space.output_under(pos);
+        outputs.find(|o| self.space.output_geometry(o).is_some_and(|g| g.contains(loc)))?;
+        let (surface, origin) =
+            under_from_surface_tree(popup.wl_surface(), pos, loc, WindowSurfaceType::ALL)?;
+        Some((surface, origin.to_f64()))
     }
 
     /// The candidate popup's top-left on screen: below the text cursor,

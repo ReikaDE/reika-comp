@@ -176,6 +176,88 @@ fn candidates_go_above_the_caret_near_the_bottom() {
     assert_eq!(loc.x, origin.x + 10);
 }
 
+/// Clicks and touches choose a candidate, also over other windows and
+/// panels. Nothing else changes: not the keyboard, the stacking, or menus.
+#[test]
+fn candidates_get_clicks_and_touches() {
+    let mut f = Fixture::new(&["1920x1080"]);
+    f.state.set_touch_available(true);
+    // Behind the candidates: another program's window, and a panel with an
+    // open menu. The text field's window is not the top one.
+    let mut panel = f.client();
+    let layer = panel.layer(
+        zwlr_layer_shell_v1::Layer::Top,
+        zwlr_layer_surface_v1::Anchor::Top | zwlr_layer_surface_v1::Anchor::Left,
+        (1920, 900),
+        0,
+        zwlr_layer_surface_v1::KeyboardInteractivity::OnDemand,
+    );
+    f.roundtrip(&mut panel);
+    panel.draw_layer(&layer, BLUE);
+    f.roundtrip(&mut panel);
+    let mut other = f.client();
+    let _other = mapped(&mut f, &mut other);
+    let other_window = f.windows().pop().unwrap();
+    let mut t = typing(&mut f, (10, 100, 0, 16));
+    // The focus stays on the text field.
+    f.state.raise(&other_window);
+    let _touch = t.ime.touch();
+    f.roundtrip(&mut t.ime);
+    // Last: it closes when another program gets the keyboard.
+    let menu = panel.layer_popup(&layer, (5, 5), (50, 50), false);
+    f.roundtrip(&mut panel);
+    panel.draw_popup(&menu, BLUE);
+    f.roundtrip(&mut panel);
+    assert!(panel.state.popups_done.is_empty());
+    let order = f.windows();
+    assert_eq!(order.last(), Some(&other_window));
+    let focus = f.state.keyboard_focus();
+
+    let loc = f.state.im_popup_location().expect("candidates");
+    let at = (f64::from(loc.x + 60), f64::from(loc.y + 30));
+    t.ime.state.buttons.clear();
+    f.click(at.0, at.1);
+    f.tap_screen(at);
+    for c in [&mut t.ime, &mut t.app, &mut panel, &mut other] {
+        f.roundtrip(c);
+    }
+    assert_eq!(t.ime.state.buttons.len(), 2, "pressed and released");
+    assert!(!t.ime.touch_events().is_empty());
+    for c in [&t.app, &panel, &other] {
+        assert!(c.state.buttons.is_empty(), "nothing gets through");
+    }
+    assert_eq!(f.state.keyboard_focus(), focus);
+    assert_eq!(f.windows(), order);
+    assert!(panel.state.popups_done.is_empty(), "the menu stays open");
+
+    // Beside them, the panel has the click, and its menu closes.
+    f.click(at.0 + 300.0, at.1);
+    f.roundtrip(&mut panel);
+    f.roundtrip(&mut t.ime);
+    assert_eq!(t.ime.state.buttons.len(), 2);
+    assert_eq!(panel.state.buttons.len(), 2);
+    assert_eq!(panel.state.popups_done.len(), 1);
+}
+
+#[test]
+fn candidates_get_nothing_while_locked() {
+    let mut f = Fixture::new(&["1920x1080"]);
+    let mut t = typing(&mut f, (10, 100, 0, 16));
+    let loc = f.state.im_popup_location().expect("candidates");
+    let at = (f64::from(loc.x + 60), f64::from(loc.y + 30));
+    let popup = f.state.im_popup.clone();
+    let (mut locker, _lock, _surfaces) = f.lock(0xff00_0000);
+    // Locking hides them, as the text field loses the keyboard. Even if
+    // they were still there:
+    f.state.im_popup = popup;
+    assert_eq!(f.state.im_popup_location(), Some(loc));
+    f.click(at.0, at.1);
+    f.roundtrip(&mut t.ime);
+    f.roundtrip(&mut locker);
+    assert!(t.ime.state.buttons.is_empty());
+    assert_eq!(locker.state.buttons.len(), 2);
+}
+
 /// Previous attempt, second console run: keys the input method passed back
 /// were counted as held by a second keyboard, so presses and releases were
 /// swallowed and keys repeated.

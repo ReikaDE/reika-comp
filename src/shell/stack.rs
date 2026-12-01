@@ -4,7 +4,7 @@
 //! Stacking across layers and windows, hit testing, keyboard focus, and the
 //! popup dismissal policy.
 //!
-//! Order on an output, top first: overlay layer; a fullscreen window when it
+//! Order on an output, top first: the input method's candidates; overlay layer; a fullscreen window when it
 //! is the top window there; top layer (panels); windows; bottom layer;
 //! background layer. (`02-compositor.md`: fullscreen covers panels but not
 //! overlays, notifications, or OSDs.)
@@ -28,6 +28,12 @@ use smithay::wayland::seat::WaylandFocus;
 pub enum Hit {
     /// The lock program's surface and its global origin.
     Lock {
+        surface: WlSurface,
+        origin: Point<f64, Logical>,
+    },
+    /// The input method's candidates. A press there changes neither the
+    /// focus, the stacking, nor open menus.
+    Candidates {
         surface: WlSurface,
         origin: Point<f64, Logical>,
     },
@@ -118,6 +124,9 @@ impl Reika {
         if self.is_locked() {
             let (surface, origin) = self.lock_surface_under(pos)?;
             return Some(Hit::Lock { surface, origin });
+        }
+        if let Some((surface, origin)) = self.candidates_under(pos) {
+            return Some(Hit::Candidates { surface, origin });
         }
         let output = self.space.output_under(pos).next()?.clone();
         let output_loc = self.space.output_geometry(&output)?.loc;
@@ -223,8 +232,12 @@ impl Reika {
     /// the chain, as an xdg_popup grab would. (Avalonia never grabs popups,
     /// and a panel without keyboard focus gets no focus-leave either.)
     pub fn dismiss_popups_outside(&mut self, pos: Point<f64, Logical>) {
-        let clicked = self.hit(pos).and_then(|h| match h {
-            Hit::Lock { surface, .. } => Some(root_of(&surface)),
+        let hit = self.hit(pos);
+        if matches!(hit, Some(Hit::Candidates { .. })) {
+            return;
+        }
+        let clicked = hit.and_then(|h| match h {
+            Hit::Lock { surface, .. } | Hit::Candidates { surface, .. } => Some(root_of(&surface)),
             Hit::Layer { surface, .. } => surface.map(|(s, _)| root_of(&s)),
             Hit::Window { window, origin } => window
                 .0

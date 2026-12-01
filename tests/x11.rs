@@ -86,6 +86,14 @@ impl X {
         id
     }
 
+    fn transient_for(&self, id: u32, parent: u32) {
+        let (property, kind) = (AtomEnum::WM_TRANSIENT_FOR, AtomEnum::WINDOW);
+        self.conn
+            .change_property32(PropMode::REPLACE, id, property, kind, &[parent])
+            .unwrap();
+        self.conn.flush().unwrap();
+    }
+
     /// `_MOTIF_WM_HINTS` asking for no window manager decorations.
     fn no_decorations(&self, id: u32) {
         let atom = self.atom("_MOTIF_WM_HINTS");
@@ -427,6 +435,87 @@ fn window_lists_have_windows_but_not_menus() {
     let listed = &bar.state.wlr_windows;
     assert_eq!(listed.len(), 2);
     assert_eq!(listed[1].parent, Some(listed[0].handle.clone()));
+}
+
+#[test]
+fn an_x11_dialog_goes_with_its_parent() {
+    let mut f = Fixture::new(&["1920x1080"]);
+    let x = X::connect(f.start_xwayland());
+    let main = x.window((0, 0), (600, 400), false);
+    x.map(main);
+    assert!(f.pump_until(WAIT, mapped(main)));
+    let main_window = x11_window(&f.state, main).unwrap();
+    f.state.place(&main_window, (100, 100).into());
+    let dialog = x.window((0, 0), (200, 100), false);
+    x.transient_for(dialog, main);
+    x.map(dialog);
+    assert!(f.pump_until(WAIT, mapped(dialog)));
+    let dialog_window = x11_window(&f.state, dialog).unwrap();
+    let center = |f: &Fixture, w: &ReikaWindow| {
+        let size = w.coming_size();
+        f.state.window_location(w).unwrap() + Point::from((size.w / 2, size.h / 2))
+    };
+    assert_eq!(center(&f, &dialog_window), center(&f, &main_window));
+    f.state.raise(&main_window);
+    assert_eq!(f.windows(), [main_window.clone(), dialog_window.clone()]);
+
+    // A menu that names a parent is left alone, and on top.
+    let menu = x.window((700, 500), (50, 50), true);
+    x.transient_for(menu, main);
+    x.map(menu);
+    assert!(f.pump_until(WAIT, mapped(menu)));
+    let menu_window = x11_window(&f.state, menu).unwrap();
+    assert_eq!(f.state.parent_of(&menu_window), None);
+    f.state.after_round();
+    assert_eq!(f.windows().last(), Some(&menu_window));
+    f.state.minimize(&main_window);
+    assert_eq!(f.windows(), [menu_window]);
+
+    // Its program can show the dialog, but not its parent with it: that
+    // can be another program's.
+    x.message(dialog, "WM_CHANGE_STATE", [1, 0, 0, 0, 0]);
+    let restored = dialog_window.clone();
+    assert!(f.pump_until(WAIT, move |s| s.space.elements().any(|w| *w == restored)));
+    assert!(f.state.minimized.contains(&main_window));
+    f.state.activate(&dialog_window);
+    assert!(f.windows().contains(&main_window), "the user shows both");
+    f.assert_listed_once();
+}
+
+/// X11 does not keep programs from this.
+#[test]
+fn x11_parents_in_a_loop_change_nothing() {
+    let mut f = Fixture::new(&["1920x1080"]);
+    let x = X::connect(f.start_xwayland());
+    let ids = [0, 1, 2].map(|_| x.window((0, 0), (300, 200), false));
+    // Two in a loop, one that leads there, and then one that is its own.
+    for (id, parent) in [(0, 1), (1, 0), (2, 1)] {
+        x.transient_for(ids[id], ids[parent]);
+    }
+    for id in ids {
+        x.map(id);
+        assert!(f.pump_until(WAIT, mapped(id)));
+    }
+    let windows = ids.map(|id| x11_window(&f.state, id).unwrap());
+    let check = |f: &mut Fixture| {
+        for window in &windows {
+            assert_eq!(f.state.parent_of(window), None);
+            f.state.activate(window);
+            f.state.after_round();
+            assert_eq!(f.windows().last(), Some(window));
+            f.state.minimize(window);
+            assert_eq!(f.windows().len(), 2);
+            f.state.activate(window);
+            f.state.move_to_desktop(window, 1);
+            assert_eq!(f.windows().len(), 2);
+            f.state.move_to_desktop(window, 0);
+        }
+        f.assert_listed_once();
+    };
+    check(&mut f);
+    x.transient_for(ids[2], ids[2]);
+    f.pump_until(Duration::from_millis(300), |_| false);
+    check(&mut f);
 }
 
 /// They had no desktop of their own, so activating one from another

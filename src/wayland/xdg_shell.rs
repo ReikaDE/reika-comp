@@ -190,6 +190,11 @@ impl XdgShellHandler for Reika {
         }
     }
 
+    /// Only the stacking changes (`refresh_dialogs`).
+    fn parent_changed(&mut self, _surface: ToplevelSurface) {
+        self.needs_redraw = true;
+    }
+
     fn title_changed(&mut self, _surface: ToplevelSurface) {
         self.needs_redraw = true;
     }

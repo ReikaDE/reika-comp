@@ -345,7 +345,9 @@ impl Reika {
     pub fn pointer_target(&self, pos: Point<f64, Logical>) -> PointerTarget {
         let (window, origin) = match self.hit(pos) {
             None => return (None, None),
-            Some(Hit::Lock { surface, origin }) => return (Some((surface, origin)), None),
+            Some(Hit::Lock { surface, origin } | Hit::Candidates { surface, origin }) => {
+                return (Some((surface, origin)), None);
+            }
             Some(Hit::Layer { surface, .. }) => return (surface, None),
             Some(Hit::Window { window, origin }) => (window, origin),
         };
@@ -380,6 +382,8 @@ impl Reika {
     pub(crate) fn focus_at(&mut self, pos: Point<f64, Logical>, serial: smithay::utils::Serial) {
         match self.hit(pos) {
             Some(Hit::Lock { .. }) => self.set_keyboard_focus(None),
+            // The text field keeps the keyboard.
+            Some(Hit::Candidates { .. }) => {}
             Some(Hit::Window { window, .. }) => {
                 self.raise(&window);
                 if !window.is_activated() || !self.wl_focus_is(&window) {

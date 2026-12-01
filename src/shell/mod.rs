@@ -13,6 +13,7 @@
 //! - placement assumes a frame until the client says otherwise.
 
 mod desktops;
+mod dialogs;
 pub mod grabs;
 mod homes;
 mod snap;
@@ -147,7 +148,9 @@ impl Reika {
     /// Sends the first configure: no size (the client picks), bounds of the
     /// usable area less the frame, server-side decorations preferred.
     pub fn initial_configure(&mut self, window: &ReikaWindow) {
-        let bounds = self.active_output().map(|o| {
+        let parent = self.parent_of(window);
+        let output = parent.and_then(|p| self.window_output(&p));
+        let bounds = output.or_else(|| self.active_output()).map(|o| {
             let area = self.work_area(&o);
             let extra = frame_extra(true, self.theme.titlebar_height);
             Size::from(((area.size.w - extra.w).max(1), (area.size.h - extra.h).max(1)))
@@ -159,7 +162,7 @@ impl Reika {
 
     /// Maps a toplevel on its first buffer: placed centered on the active
     /// output's usable area, cascaded past windows already there, raised and
-    /// focused.
+    /// focused. A dialog is centered on its parent and hidden with it.
     pub fn map_window(&mut self, window: ReikaWindow) {
         let Some(output) = self.active_output() else {
             // Every monitor may have dropped out: `outputs_changed` maps it.
@@ -172,6 +175,11 @@ impl Reika {
             return;
         };
         self.unmapped.retain(|w| w != &window);
+        let parent = self.parent_of(&window);
+        let output = parent
+            .as_ref()
+            .and_then(|p| self.window_output(p))
+            .unwrap_or(output);
         window.data().desk = self.desks[self.current_desk].id;
         let area = self.work_area(&output);
         let rule = self.rule_for(&window);
@@ -186,12 +194,17 @@ impl Reika {
             // Assume a frame for placement until the client says otherwise:
             // GTK sets up its decoration after the first commit (previous
             // attempt: rules misplaced GTK windows).
+            let extra = frame_extra(true, self.theme.titlebar_height);
             let client = match rule.size {
                 Some([w, h]) => Size::from((w, h)),
-                None => window.client_geometry().size,
+                None => fit(&window, area.size - extra),
             };
-            let size = client + frame_extra(true, self.theme.titlebar_height);
-            let centered = area.loc + Point::from(((area.size.w - size.w) / 2, (area.size.h - size.h) / 2));
+            let size = client + extra;
+            let on = parent
+                .as_ref()
+                .and_then(|p| Some(Rectangle::new(self.window_location(p)?, p.coming_size())))
+                .unwrap_or(area);
+            let centered = on.loc + Point::from(((on.size.w - size.w) / 2, (on.size.h - size.h) / 2));
             let mut loc = match rule.position {
                 Some([x, y]) => area.loc + Point::from((x, y)),
                 None => centered,
@@ -200,7 +213,7 @@ impl Reika {
                 && self
                     .space
                     .elements()
-                    .any(|w| self.space.element_location(w) == Some(loc))
+                    .any(|w| Some(w) != parent.as_ref() && self.space.element_location(w) == Some(loc))
             {
                 loc += Point::from((CASCADE, CASCADE));
             }
@@ -246,15 +259,10 @@ impl Reika {
         }
         // Not shown yet: nothing to animate from.
         window.data().anim = None;
+        let mut desk = parent.as_ref().map_or(self.current_desk, |p| self.window_desk(p));
         if let Some(desktop) = rule.desktop {
             if (1..=self.desks.len()).contains(&desktop) {
-                if desktop - 1 != self.current_desk {
-                    // Opened elsewhere: not focused, next in Alt+Tab.
-                    self.move_to_desktop(&window, desktop - 1);
-                    let at = self.focus_order.len().min(1);
-                    self.focus_order.insert(at, window.clone());
-                    return;
-                }
+                desk = desktop - 1;
             } else {
                 tracing::warn!(
                     desktop,
@@ -262,6 +270,22 @@ impl Reika {
                     "settings: window rule for a desktop that does not exist"
                 );
             }
+        }
+        let hidden = parent.filter(|p| self.minimized.contains(p) && self.window_desk(p) == desk);
+        if hidden.is_some() {
+            self.hide_minimized(&window);
+            window.data().minimized_with_parent = true;
+            window.data().urgent = true;
+        }
+        if hidden.is_some() || desk != self.current_desk {
+            // Opened elsewhere: not focused, next in Alt+Tab.
+            self.move_window_to_desktop(&window, desk);
+            let at = self.focus_order.len().min(1);
+            self.focus_order.insert(at, window.clone());
+            if self.focused_window().is_none() {
+                self.focus_next();
+            }
+            return;
         }
         self.focus_new(&window);
     }
@@ -453,14 +477,26 @@ impl Reika {
         self.needs_redraw = true;
     }
 
-    /// Raises a window. Never changes activation (Smithay's
+    /// Raises a window with its parents and their dialogs; its own dialogs
+    /// are on top. Never changes activation (Smithay's
     /// `raise_element(_, true)` did, without a configure). Hidden windows
     /// keep their stacking, and their program's menus stay where they are.
     pub fn raise(&mut self, window: &ReikaWindow) {
         if !self.space.elements().any(|w| w == window) {
             return;
         }
-        self.space.raise_element(window, false);
+        let family = self.family(window);
+        let dialogs = self.dialogs_of(window);
+        let shown: Vec<ReikaWindow> = self.space.elements().cloned().collect();
+        let own = |w: &&ReikaWindow| *w == window || dialogs.contains(w);
+        let others = shown.iter().filter(|w| family.contains(w) && !own(w));
+        for w in others
+            .chain([window])
+            .chain(dialogs.iter().filter(|w| shown.contains(w)))
+        {
+            self.space.raise_element(w, false);
+        }
+        self.refresh_dialogs();
         // A program's X11 menus stay above its windows: programs activate
         // their window with a menu open. Not other programs' (a stray menu
         // over a fullscreen game would turn VRR off).
@@ -532,18 +568,38 @@ impl Reika {
 
     pub fn window_destroyed(&mut self, window: &ReikaWindow) {
         let was_focused = self.focused_window().as_ref() == Some(window);
+        let parent = self.parent_of(window);
         self.space.unmap_elem(window);
         self.unmapped.retain(|w| w != window);
         self.minimized.retain(|w| w != window);
         self.forget_hidden(window);
         self.focus_order.retain(|w| w != window);
-        if was_focused || self.focused_window().is_none() {
+        let parent = parent.filter(|p| self.space.elements().any(|w| w == p));
+        if was_focused && parent.is_some() {
+            self.focus_window(parent.as_ref(), SERIAL_COUNTER.next_serial());
+        } else if was_focused || self.focused_window().is_none() {
             self.focus_next();
         }
         self.needs_redraw = true;
     }
 
+    /// Minimizes a window and its dialogs.
     pub fn minimize(&mut self, window: &ReikaWindow) {
+        if !self.space.elements().any(|w| w == window) {
+            return;
+        }
+        for dialog in self.dialogs_of(window) {
+            if self.space.elements().any(|w| *w == dialog) {
+                self.hide_minimized(&dialog);
+                dialog.data().minimized_with_parent = true;
+            }
+        }
+        self.hide_minimized(window);
+        self.focus_next();
+    }
+
+    /// Minimizes only this window, and leaves the focus.
+    fn hide_minimized(&mut self, window: &ReikaWindow) {
         self.finish_leaving(window);
         let Some(loc) = self.space.element_location(window) else {
             return;
@@ -558,7 +614,6 @@ impl Reika {
         if let Some(x) = window.x11() {
             let _ = x.set_hidden(true);
         }
-        self.focus_next();
     }
 
     /// Maps a minimized window where it was, raised and focused. One of
@@ -587,12 +642,34 @@ impl Reika {
         }
     }
 
-    /// Takes a window out of the minimized ones, back to its desktop.
-    /// Whether it is shown now.
+    /// Takes a window out of the minimized ones, back to its desktop, with
+    /// the dialogs that were minimized with it. Whether it is shown now.
     fn map_minimized(&mut self, window: &ReikaWindow) -> bool {
         if !self.minimized.contains(window) {
             return false;
         }
+        let mut dialogs: Vec<(usize, ReikaWindow)> = self
+            .dialogs_of(window)
+            .into_iter()
+            .map(|dialog| (self.ancestors(&dialog).len(), dialog))
+            .collect();
+        dialogs.sort_by_key(|(depth, _)| *depth);
+        let shown = self.map_one_minimized(window);
+        for (_, dialog) in dialogs {
+            // One whose own parent stays minimized does, too.
+            let parent = self.parent_of(&dialog);
+            if dialog.data().minimized_with_parent && parent.is_none_or(|p| !self.minimized.contains(&p)) {
+                self.map_one_minimized(&dialog);
+            }
+        }
+        shown
+    }
+
+    fn map_one_minimized(&mut self, window: &ReikaWindow) -> bool {
+        if !self.minimized.contains(window) {
+            return false;
+        }
+        window.data().minimized_with_parent = false;
         self.minimized.retain(|w| w != window);
         let loc = window.data().minimized_at.take().unwrap_or_default();
         if let Some(x) = window.x11() {
@@ -609,7 +686,8 @@ impl Reika {
     }
 
     /// Restores a minimized window or focuses and raises a mapped one,
-    /// showing its desktop first. While locked, it is only marked urgent.
+    /// showing its desktop first, and restores its parents. While locked,
+    /// it is only marked urgent.
     pub fn activate(&mut self, window: &ReikaWindow) {
         if self.is_locked() {
             window.data().urgent = true;
@@ -617,6 +695,11 @@ impl Reika {
         }
         let desk = self.window_desk(window);
         self.switch_desktop(desk);
+        for parent in self.ancestors(window).iter().rev() {
+            if self.window_desk(parent) == desk {
+                self.map_minimized(parent);
+            }
+        }
         if self.minimized.contains(window) {
             self.unminimize(window);
         } else {
@@ -856,6 +939,27 @@ impl Reika {
             .and_then(|k| k.current_focus())
             .is_some_and(|f| window.focus_target().as_ref() == Some(&f))
     }
+}
+
+/// The client size of a new window. One that is larger than the space is
+/// asked to be smaller: the bounds that it got are only a hint, which GTK's
+/// file picker does not follow, and its lowest part could not be reached.
+/// Not below its own minimum, and not X11 ones, where games need their size.
+fn fit(window: &ReikaWindow, space: Size<i32, Logical>) -> Size<i32, Logical> {
+    let size = window.client_geometry().size;
+    let special = window.pending_has(xdg_toplevel::State::Maximized)
+        || window.pending_has(xdg_toplevel::State::Fullscreen);
+    if window.xdg().is_none() || special {
+        return size;
+    }
+    let (min, _) = window.size_limits();
+    let fit = |size: i32, space: i32, min: i32| size.min(space.max(min).max(1));
+    let fitted = Size::from((fit(size.w, space.w, min.w), fit(size.h, space.h, min.h)));
+    if fitted != size {
+        window.set_pending_size(Some(fitted));
+        window.send_configure();
+    }
+    fitted
 }
 
 /// Keeps the title bar reachable: the frame's top-left inside the area, and

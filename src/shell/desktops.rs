@@ -218,9 +218,24 @@ impl Reika {
         self.needs_redraw = true;
     }
 
-    /// Moves a window to a desktop; it keeps its position, its stacking on
-    /// top, and whether it is minimized.
+    /// Moves a window to a desktop, with its parents and their dialogs that
+    /// are on the same one. They keep their positions, their stacking on
+    /// top, and whether they are minimized.
     pub fn move_to_desktop(&mut self, window: &ReikaWindow, index: usize) {
+        let from = self.window_desk(window);
+        let family = self.family(window);
+        for w in self.all_windows() {
+            if family.contains(&w) && self.window_desk(&w) == from {
+                self.move_window_to_desktop(&w, index);
+            }
+        }
+        if !family.contains(window) {
+            self.move_window_to_desktop(window, index);
+        }
+    }
+
+    /// Moves only this window.
+    pub(super) fn move_window_to_desktop(&mut self, window: &ReikaWindow, index: usize) {
         let Some(id) = self.desks.get(index).map(|d| d.id) else {
             return;
         };

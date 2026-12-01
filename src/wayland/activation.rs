@@ -59,7 +59,14 @@ impl XdgActivationHandler for Reika {
             tracing::info!("not activated over a question while logging out; marked urgent");
             window.data().urgent = true;
         } else if data.timestamp.elapsed() < TOKEN_LIFETIME {
-            tracing::info!(title = window.title(), "activation granted");
+            if self.is_locked() {
+                tracing::info!(
+                    title = window.title(),
+                    "not activated while locked; marked urgent"
+                );
+            } else {
+                tracing::info!(title = window.title(), "activation granted");
+            }
             window.data().urgent = false;
             self.activate(&window);
         } else {

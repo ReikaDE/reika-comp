@@ -74,6 +74,9 @@ use wayland_protocols::wp::tearing_control::v1::client::{
 };
 use wayland_protocols::wp::text_input::zv3::client::{zwp_text_input_manager_v3, zwp_text_input_v3};
 use wayland_protocols::xdg::activation::v1::client::{xdg_activation_token_v1, xdg_activation_v1};
+use wayland_protocols::xdg::foreign::zv2::client::{
+    zxdg_exported_v2, zxdg_exporter_v2, zxdg_imported_v2, zxdg_importer_v2,
+};
 use wayland_protocols::xdg::{
     decoration::zv1::client::{zxdg_decoration_manager_v1, zxdg_toplevel_decoration_v1},
     shell::client::{xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base},
@@ -534,6 +537,9 @@ pub struct ClientState {
     pub power: power::PowerEvents,
     pub presentation: presentation::PresentationEvents,
     pub clipboard: clipboard::ClipboardEvents,
+    /// `xdg-foreign`: handles received, and how many imports have ended.
+    pub foreign_handles: Vec<String>,
+    pub foreign_ended: u32,
     /// Keys held (evdev codes) at the last `wl_keyboard.enter`.
     pub enter_keys: Vec<u32>,
     /// Depressed modifiers, latest.
@@ -998,7 +1004,40 @@ impl TestClient {
 }
 
 wayland_client::delegate_noop!(ClientState: ignore wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1);
+wayland_client::delegate_noop!(ClientState: ignore zxdg_exporter_v2::ZxdgExporterV2);
+wayland_client::delegate_noop!(ClientState: ignore zxdg_importer_v2::ZxdgImporterV2);
 wayland_client::delegate_noop!(ClientState: ignore wp_tearing_control_manager_v1::WpTearingControlManagerV1);
+
+impl Dispatch<zxdg_exported_v2::ZxdgExportedV2, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &zxdg_exported_v2::ZxdgExportedV2,
+        event: zxdg_exported_v2::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zxdg_exported_v2::Event::Handle { handle } = event {
+            state.foreign_handles.push(handle);
+        }
+    }
+}
+
+impl Dispatch<zxdg_imported_v2::ZxdgImportedV2, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &zxdg_imported_v2::ZxdgImportedV2,
+        event: zxdg_imported_v2::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zxdg_imported_v2::Event::Destroyed = event {
+            state.foreign_ended += 1;
+        }
+    }
+}
+
 wayland_client::delegate_noop!(ClientState: ignore wp_tearing_control_v1::WpTearingControlV1);
 wayland_client::delegate_noop!(ClientState: ignore wp_security_context_manager_v1::WpSecurityContextManagerV1);
 wayland_client::delegate_noop!(ClientState: ignore wp_security_context_v1::WpSecurityContextV1);
@@ -1038,6 +1077,19 @@ impl TestClient {
             .as_ref()
             .unwrap()
             .bind(name, version, &self.qh, data)
+    }
+
+    /// Offers a window to other programs; its handle comes with the next
+    /// round trip.
+    pub fn export(&mut self, w: &TestWindow) -> zxdg_exported_v2::ZxdgExportedV2 {
+        let exporter: zxdg_exporter_v2::ZxdgExporterV2 = self.bind_global("zxdg_exporter_v2", 1, ());
+        exporter.export_toplevel(&w.surface, &self.qh, ())
+    }
+
+    /// Another program's window, by its handle.
+    pub fn import(&mut self, handle: &str) -> zxdg_imported_v2::ZxdgImportedV2 {
+        let importer: zxdg_importer_v2::ZxdgImporterV2 = self.bind_global("zxdg_importer_v2", 1, ());
+        importer.import_toplevel(handle.into(), &self.qh, ())
     }
 
     /// A text input on the seat (`zwp_text_input_v3`), as an application has.

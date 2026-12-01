@@ -117,6 +117,8 @@ pub struct WindowData {
     pub leaving: Option<Point<i32, Logical>>,
     /// Frame location when minimized, so restore puts it back there.
     pub minimized_at: Option<Point<i32, Logical>>,
+    /// Minimized because its parent was, and restored with it.
+    pub minimized_with_parent: bool,
     /// Where it goes when the output it had to leave comes back.
     pub home: Option<super::Home>,
     /// Ready to be mapped, as soon as there is an output.
