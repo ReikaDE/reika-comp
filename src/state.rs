@@ -472,22 +472,41 @@ impl Reika {
     /// on a console login nothing else sets them (previous attempt: wrong
     /// cursor theme in started programs).
     pub fn spawn(&self, command: &str) {
-        let mut child = std::process::Command::new("/bin/sh");
-        child.arg("-c").arg(command);
+        if let Err(e) = self.start(&["/bin/sh", "-c", command], command) {
+            tracing::warn!(command, "could not start: {e}");
+        }
+    }
+
+    /// The same for what the user starts: in a session, the program gets a
+    /// scope of its own, so that it ends at logout. `reika-session run`
+    /// becomes the program, so the allow list still knows it. Not for the
+    /// locker: scopes end before the compositor, and the session would be
+    /// left locked without it.
+    pub fn spawn_program(&self, command: &str) {
+        if self.session.has_scopes() {
+            let words = ["reika-session", "run", "--", "/bin/sh", "-c", command];
+            match self.start(&words, command) {
+                Ok(()) => return,
+                Err(e) => tracing::warn!("no scope, as reika-session did not start: {e}"),
+            }
+        }
+        self.spawn(command);
+    }
+
+    /// `command` is for the log.
+    fn start(&self, words: &[&str], command: &str) -> std::io::Result<()> {
+        let mut child = std::process::Command::new(words[0]);
+        child.args(&words[1..]);
         for (name, value) in self.program_environment() {
             match value {
                 Some(value) => child.env(name, value),
                 None => child.env_remove(name),
             };
         }
-        let child = limits::restore_in(&mut child).spawn();
-        match child {
-            Ok(mut child) => {
-                tracing::info!(command, pid = child.id(), "started");
-                std::thread::spawn(move || child.wait());
-            }
-            Err(e) => tracing::warn!(command, "could not start: {e}"),
-        }
+        let mut child = limits::restore_in(&mut child).spawn()?;
+        tracing::info!(command, pid = child.id(), "started");
+        std::thread::spawn(move || child.wait());
+        Ok(())
     }
 
     pub fn outputs(&self) -> Vec<Output> {

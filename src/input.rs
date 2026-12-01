@@ -256,7 +256,8 @@ impl Reika {
             Action::Spawn(command) if self.logging_out() => {
                 tracing::info!(command, "not started while logging out")
             }
-            Action::Spawn(command) | Action::SpawnLocked(command) => self.spawn(&command),
+            Action::Spawn(command) => self.spawn_program(&command),
+            Action::SpawnLocked(command) => self.spawn(&command),
             Action::Lock => self.start_locker(),
             Action::SwitchVt(vt) => self.backend.change_vt(vt),
             Action::Desktop(index) => self.switch_desktop(index),

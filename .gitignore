@@ -1,1 +1,4 @@
 /target
+# What makepkg leaves.
+/packaging/arch/*
+!/packaging/arch/PKGBUILD

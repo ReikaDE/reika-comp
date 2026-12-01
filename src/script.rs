@@ -318,7 +318,7 @@ impl Reika {
                     tracing::info!(title = window.title(), "script: minimized window");
                 }
             }
-            Command::Exec(ref command) => self.spawn(command),
+            Command::Exec(ref command) => self.spawn_program(command),
             Command::Screenshot(ref path) => {
                 self.screenshot = Some(path.clone());
                 self.needs_redraw = true;

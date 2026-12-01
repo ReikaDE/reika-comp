@@ -414,8 +414,9 @@ fn bad_messages_change_nothing_and_a_closed_connection_ends_the_wait() {
     ask(&mut f, &session, Request::CloseWindows { id: 1 });
     assert!(f.state.logging_out(), "good ones still work");
     drop(session);
-    settle(&mut f);
-    assert!(!f.state.logging_out());
+    // A program that another test starts right now has it until exec.
+    assert!(f.pump_until(WAIT, |s| !s.logging_out()));
+    assert!(f.state.session.has_scopes(), "programs still get scopes");
     assert_eq!(f.windows().len(), 1);
 }
 
@@ -694,5 +695,65 @@ fn without_a_good_descriptor_it_runs_as_always() {
             "{variable:?}: {log}"
         );
         assert!(!running.read("env").contains(session::VARIABLE));
+    }
+}
+
+/// A `reika-session` that writes down its arguments, and becomes the rest.
+fn fake_session(dir: &std::path::Path, works: bool) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let program = dir.join("reika-session");
+    if works {
+        let script = format!(
+            "#!/bin/sh\necho \"$1 $2\" >> '{}/wrapped'\nshift 2\nexec \"$@\"\n",
+            dir.display()
+        );
+        fs::write(&program, script).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    format!("{}:/usr/bin:/bin", dir.display())
+}
+
+/// Only what the user starts gets a scope, and it starts in any case.
+#[test]
+fn programs_get_scopes_in_a_session() {
+    for (in_session, works) in [(true, true), (true, false), (false, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = fake_session(dir.path(), works);
+        let out = dir.path().display().to_string();
+        let script = dir.path().join("script");
+        fs::write(&script, format!("exec echo \"a  b\" > '{out}/program'\n")).unwrap();
+        let (ours, theirs) = pair();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_reika-comp"));
+        command
+            .args(["--backend", "headless", "--output", "640x480", "--no-xwayland"])
+            .args(["--socket", "wayland-test", "-c"])
+            .arg(format!("touch '{out}/direct'"))
+            .arg("--script")
+            .arg(&script)
+            .env("PATH", path)
+            .env("XDG_RUNTIME_DIR", dir.path())
+            .env("XDG_STATE_HOME", dir.path())
+            .env("REIKA_CONFIG_DIR", dir.path())
+            .env_remove(session::VARIABLE)
+            .stdout(Stdio::null())
+            .stderr(fs::File::create(dir.path().join("log")).unwrap());
+        if in_session {
+            command.env(session::VARIABLE, "9");
+            let fd = theirs.as_raw_fd();
+            // Safety: only a system call, which is allowed after a fork.
+            unsafe {
+                command.pre_exec(move || match libc::dup2(fd, 9) {
+                    -1 => Err(io::Error::last_os_error()),
+                    _ => Ok(()),
+                })
+            };
+        }
+        let running = Running(command.spawn().unwrap(), dir);
+        running.wait_for("the programs", |r| {
+            r.read("program") == "a  b\n" && r.1.path().join("direct").exists()
+        });
+        let expected = if in_session && works { "run --\n" } else { "" };
+        assert_eq!(running.read("wrapped"), expected, "{in_session} {works}");
+        drop((ours, theirs));
     }
 }

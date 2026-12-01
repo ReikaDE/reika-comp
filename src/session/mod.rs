@@ -64,6 +64,15 @@ pub struct SessionLink {
     /// Messages that the session had no room for yet.
     queue: VecDeque<Event>,
     asking: Option<Asking>,
+    /// A session started this compositor. Stays if the connection closes.
+    started_by_session: bool,
+}
+
+impl SessionLink {
+    /// Whether programs get scopes of their own.
+    pub fn has_scopes(&self) -> bool {
+        self.started_by_session
+    }
 }
 
 #[derive(Debug)]
@@ -218,6 +227,7 @@ pub fn init(handle: &LoopHandle<'static, Reika>, state: &mut Reika, socket: Owne
         )
         .map_err(|e| io::Error::other(e.to_string()))?;
     state.session.socket = Some(socket);
+    state.session.started_by_session = true;
     Ok(())
 }
 
@@ -371,7 +381,10 @@ impl Reika {
         if self.session.asking.is_some() {
             tracing::warn!("the logout ends without a session; going on as before");
         }
-        self.session = SessionLink::default();
+        self.session = SessionLink {
+            started_by_session: self.session.started_by_session,
+            ..SessionLink::default()
+        };
     }
 
     fn session_request(&mut self, request: Request) {
