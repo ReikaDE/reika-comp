@@ -55,6 +55,8 @@ build() {
 check() {
   cd "${pkgname}"
   _paths
+  # Xwayland's sockets go there. A clean chroot does not have it (as in CI).
+  [ -d /tmp/.X11-unix ] || install -d -m 1777 /tmp/.X11-unix
   CARGO_TARGET_DIR=target cargo test --release --frozen
 }
 
