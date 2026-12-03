@@ -18,6 +18,8 @@ url="https://github.com/ReikaDE/reika-comp"
 license=(GPL-3.0-or-later)
 depends=(reika-theme glibc libgcc libdisplay-info libinput libxkbcommon mesa seatd systemd-libs)
 makedepends=(cargo git)
+# The tests start a real Xwayland, and X11 windows' titles need a font.
+checkdepends=(xorg-xwayland ttf-dejavu)
 optdepends=('xorg-xwayland: X11 programs'
             'swaylock: locking'
             'playerctl: keys for playback'
@@ -31,6 +33,14 @@ pkgver() {
   printf '0.1.0.r%s.g%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
 }
 
+# The folders of the build, with the builder's name in them, stay out of
+# the program (they would be in its messages). The same flags for the
+# tests, or cargo builds everything again.
+_paths() {
+  local remap="--remap-path-prefix=${srcdir}=/build --remap-path-prefix=${CARGO_HOME:-${HOME}/.cargo}=/cargo"
+  [[ " ${RUSTFLAGS:-} " == *" ${remap} "* ]] || export RUSTFLAGS="${RUSTFLAGS:-} ${remap}"
+}
+
 prepare() {
   cd "${pkgname}"
   cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
@@ -38,7 +48,14 @@ prepare() {
 
 build() {
   cd "${pkgname}"
+  _paths
   CARGO_TARGET_DIR=target cargo build --release --frozen
+}
+
+check() {
+  cd "${pkgname}"
+  _paths
+  CARGO_TARGET_DIR=target cargo test --release --frozen
 }
 
 package() {
