@@ -298,6 +298,28 @@ fn clear(renderer: &mut GlesRenderer, o: &mut HeadlessOutput) {
 
 /// A GLES renderer on an EGL device without any window system.
 fn renderer() -> Result<GlesRenderer, Box<dyn std::error::Error>> {
+    let display = display()?;
+    let context = EGLContext::new(&display)?;
+    // Safety: the context keeps the display alive as long as the renderer.
+    Ok(unsafe { GlesRenderer::new(context)? })
+}
+
+/// The EGL display of the headless device, made once and kept for the rest
+/// of the process.
+///
+/// EGL has one display per device in a process, and Smithay shares it
+/// between all of its `EGLDisplay`s, calling `eglTerminate` when the last
+/// one is dropped. With backends made and dropped on several threads at
+/// once (the tests), that last drop can run after another thread has
+/// already initialized the display again, and terminates it under that
+/// thread: `NotInitialized` in `EGLDisplay::new` or `EGLContext::new`.
+/// Keeping one, never dropped, means the display is never terminated.
+fn display() -> Result<EGLDisplay, Box<dyn std::error::Error>> {
+    static DISPLAY: std::sync::Mutex<Option<EGLDisplay>> = std::sync::Mutex::new(None);
+    let mut kept = DISPLAY.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(display) = &*kept {
+        return Ok(display.clone());
+    }
     let devices: Vec<EGLDevice> = EGLDevice::enumerate()?.collect();
     let want_gpu = std::env::var_os("REIKA_HEADLESS_GPU").is_some_and(|v| v == "1");
     let device = devices
@@ -307,10 +329,10 @@ fn renderer() -> Result<GlesRenderer, Box<dyn std::error::Error>> {
         .ok_or("no EGL device")?
         .clone();
     tracing::info!(software = device.is_software(), "headless EGL device");
-    // Safety: the display and context live as long as the renderer.
+    // Safety: nothing else in the process terminates this display.
     let display = unsafe { EGLDisplay::new(device)? };
-    let context = EGLContext::new(&display)?;
-    Ok(unsafe { GlesRenderer::new(context)? })
+    *kept = Some(display.clone());
+    Ok(display)
 }
 
 /// Creates the outputs, placed left to right unless a position is given.
