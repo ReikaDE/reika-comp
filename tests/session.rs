@@ -637,11 +637,21 @@ impl Running {
             .stdout(Stdio::null())
             .stderr(fs::File::create(dir.path().join("log")).unwrap());
         let fd = fd.map(|fd| fd.as_raw_fd());
-        // Safety: only a system call, which is allowed after a fork.
+        // Safety: only system calls, which are allowed after a fork.
         unsafe {
-            command.pre_exec(move || match fd {
-                Some(fd) if libc::dup2(fd, 9) < 0 => Err(io::Error::last_os_error()),
-                _ => Ok(()),
+            command.pre_exec(move || {
+                let done = match fd {
+                    // dup2 onto itself changes nothing, so the descriptor
+                    // would keep close-on-exec and be gone in the compositor.
+                    Some(9) => libc::fcntl(9, libc::F_SETFD, 0),
+                    Some(fd) => libc::dup2(fd, 9),
+                    None => 0,
+                };
+                if done < 0 {
+                    Err(io::Error::last_os_error())
+                } else {
+                    Ok(())
+                }
             })
         };
         Running(command.spawn().unwrap(), dir)
