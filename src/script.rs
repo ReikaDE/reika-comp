@@ -20,6 +20,9 @@
 //! corner N                 move to the bottom-right resize handle of window N
 //! windows                  log every window's frame and state
 //! screenshot PATH          save the next frame as PNG
+//! plug SPEC [NAME]         plug in a new headless output (`--output`'s form)
+//! unplug NAME              unplug a headless output for good
+//! outputs                  log every output and its layer surfaces
 //! exec COMMAND...          start a program in the session
 //! quit
 //! ```
@@ -56,6 +59,9 @@ pub enum Command {
     Corner(usize),
     Windows,
     Screenshot(PathBuf),
+    Plug(crate::backend::headless::OutputSpec, Option<String>),
+    Unplug(String),
+    Outputs,
     Exec(String),
     Quit,
 }
@@ -133,6 +139,16 @@ pub fn parse(text: &str) -> Result<Vec<Command>, String> {
             "corner" => Command::Corner(num(1)? as usize),
             "windows" => Command::Windows,
             "screenshot" => Command::Screenshot(words.get(1).ok_or_else(bad)?.into()),
+            "plug" => Command::Plug(
+                words
+                    .get(1)
+                    .ok_or_else(bad)?
+                    .parse()
+                    .map_err(|e| format!("line {}: {e}", n + 1))?,
+                words.get(2).map(|w| w.to_string()),
+            ),
+            "unplug" => Command::Unplug(words.get(1).ok_or_else(bad)?.to_string()),
+            "outputs" => Command::Outputs,
             "quit" => Command::Quit,
             "exec" => Command::Exec(line.strip_prefix("exec").unwrap_or("").trim().to_string()),
             _ => return Err(bad()),
@@ -318,6 +334,44 @@ impl Reika {
                     tracing::info!(title = window.title(), "script: minimized window");
                 }
             }
+            Command::Plug(ref spec, ref name) => {
+                if let Err(e) = crate::backend::headless::add_output(self, spec, name.as_deref()) {
+                    tracing::warn!("script: plug: {e}");
+                }
+            }
+            Command::Unplug(ref name) => {
+                if !crate::backend::headless::remove_output(self, name) {
+                    tracing::warn!(name, "script: unplug: no such headless output");
+                }
+            }
+            Command::Outputs => {
+                for output in self.space.outputs() {
+                    let geo = self.space.output_geometry(output).unwrap_or_default();
+                    tracing::info!(
+                        output = output.name(),
+                        x = geo.loc.x,
+                        y = geo.loc.y,
+                        w = geo.size.w,
+                        h = geo.size.h,
+                        scale = output.current_scale().fractional_scale(),
+                        "script: output"
+                    );
+                    let map = smithay::desktop::layer_map_for_output(output);
+                    for layer in map.layers() {
+                        let g = map.layer_geometry(layer).unwrap_or_default();
+                        tracing::info!(
+                            output = output.name(),
+                            namespace = layer.namespace(),
+                            layer = ?layer.layer(),
+                            x = g.loc.x,
+                            y = g.loc.y,
+                            w = g.size.w,
+                            h = g.size.h,
+                            "script: layer"
+                        );
+                    }
+                }
+            }
             Command::Exec(ref command) => self.spawn_program(command),
             Command::Screenshot(ref path) => {
                 self.screenshot = Some(path.clone());
@@ -351,5 +405,22 @@ mod tests {
         assert!(parse("click 1").is_err());
         assert!(parse("key alt sideways").is_err());
         assert!(parse("dance").is_err());
+    }
+
+    #[test]
+    fn parses_hot_plug() {
+        let spec = |s: &str| s.parse::<crate::backend::headless::OutputSpec>().unwrap();
+        assert_eq!(
+            parse("plug 1920x1080*1.5\nplug 640x400 DP-3\nunplug HEADLESS-2\noutputs\n").unwrap(),
+            vec![
+                Command::Plug(spec("1920x1080*1.5"), None),
+                Command::Plug(spec("640x400"), Some("DP-3".into())),
+                Command::Unplug("HEADLESS-2".into()),
+                Command::Outputs,
+            ]
+        );
+        assert!(parse("plug").is_err());
+        assert!(parse("plug big").is_err());
+        assert!(parse("unplug").is_err());
     }
 }

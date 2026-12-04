@@ -34,12 +34,19 @@ impl OutputHandler for Reika {}
 
 impl FractionalScaleHandler for Reika {
     /// A surface asks for its scale before it has a place: the output it
-    /// will map on (under the pointer), so its first buffer is already right.
+    /// will map on, so its first buffer is already right. A layer or lock
+    /// surface names its output (and may ask after its role is set: the
+    /// Avalonia fork does); a window maps under the pointer.
     fn new_fractional_scale(
         &mut self,
         surface: smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
     ) {
-        if let Some(output) = self.active_output() {
+        let output = self
+            .layer_for_surface(&surface)
+            .map(|(o, _)| o)
+            .or_else(|| self.lock_surface_output(&surface))
+            .or_else(|| self.active_output());
+        if let Some(output) = output {
             let scale = output.current_scale();
             smithay::wayland::compositor::with_states(&surface, |states| {
                 smithay::wayland::fractional_scale::with_fractional_scale(states, |fs| {

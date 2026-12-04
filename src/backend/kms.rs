@@ -1184,6 +1184,7 @@ fn remove_surface(state: &mut Reika, crtc: crtc::Handle) {
             TimeoutAction::Drop
         },
     );
+    state.output_gone(&output);
     output.leave_all();
     state.space.unmap_output(&output);
 }

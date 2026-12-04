@@ -10,6 +10,10 @@ mod common;
 use common::*;
 use reika_comp::{backend::headless, pointer::clamp_to_outputs};
 use smithay::backend::input::KeyState;
+use wayland_protocols_wlr::layer_shell::v1::client::{
+    zwlr_layer_shell_v1::Layer,
+    zwlr_layer_surface_v1::{Anchor, KeyboardInteractivity},
+};
 
 const BLUE: u32 = 0xff33_6699;
 const KEY_LEFTCTRL: u32 = 29 + 8;
@@ -300,4 +304,57 @@ mod tearing {
         let error = c.conn.protocol_error().expect("protocol error");
         assert_eq!(error.object_interface, "wp_tearing_control_manager_v1");
     }
+}
+
+/// Scripts plug outputs in and out as the hardware does: a new `wl_output`
+/// global, or the global gone and the output's panels closed (`closed`),
+/// so a panel can follow hot-plug.
+#[test]
+fn plugging_and_unplugging_reach_clients() {
+    let mut f = Fixture::new(&["1920x1080", "1280x720"]);
+    let mut c = f.client();
+    let outputs = |c: &TestClient| c.state.globals.iter().filter(|g| g.1 == "wl_output").count();
+    assert_eq!(outputs(&c), 2);
+    // A panel on the second output, where the pointer is.
+    f.move_pointer(1920.0 + 640.0, 360.0);
+    let panel = c.layer(
+        Layer::Top,
+        Anchor::Bottom | Anchor::Left | Anchor::Right,
+        (0, 44),
+        44,
+        KeyboardInteractivity::None,
+    );
+    f.roundtrip(&mut c);
+    assert_eq!(c.state.layers[panel.index].size, (1280, 44));
+    c.draw_layer(&panel, 0xff80_8080);
+    f.roundtrip(&mut c);
+
+    let spec = |s: &str| s.parse::<headless::OutputSpec>().unwrap();
+    assert_eq!(
+        headless::add_output(&mut f.state, &spec("640x400*1.5"), None).unwrap(),
+        "HEADLESS-3"
+    );
+    f.roundtrip(&mut c);
+    assert_eq!(outputs(&c), 3);
+    assert_eq!(f.state.space.outputs().count(), 3);
+    assert!(!c.state.layers[panel.index].closed);
+
+    assert!(headless::remove_output(&mut f.state, "HEADLESS-2"));
+    f.roundtrip(&mut c);
+    assert!(
+        c.state.layers[panel.index].closed,
+        "the panel on the unplugged output is closed"
+    );
+    assert_eq!(outputs(&c), 2);
+    assert!(f.state.space.outputs().all(|o| o.name() != "HEADLESS-2"));
+    assert!(!headless::remove_output(&mut f.state, "HEADLESS-2"));
+
+    // The same connector again: a new global under the old name.
+    assert!(headless::add_output(&mut f.state, &spec("1280x720"), Some("HEADLESS-1")).is_err());
+    assert_eq!(
+        headless::add_output(&mut f.state, &spec("1280x720"), Some("HEADLESS-2")).unwrap(),
+        "HEADLESS-2"
+    );
+    f.roundtrip(&mut c);
+    assert_eq!(outputs(&c), 3);
 }

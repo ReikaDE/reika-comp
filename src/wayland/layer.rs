@@ -80,6 +80,27 @@ impl WlrLayerShellHandler for Reika {
 }
 
 impl Reika {
+    /// An output is gone for good (unplugged, or its GPU gone): its layer
+    /// surfaces get `closed`, as the protocol asks, and are forgotten. A
+    /// panel then makes a new surface on an output that is there.
+    pub fn output_gone(&mut self, output: &Output) {
+        let layers: Vec<LayerSurface> = layer_map_for_output(output).layers().cloned().collect();
+        let mut had_focus = false;
+        for layer in layers {
+            tracing::info!(
+                namespace = layer.namespace(),
+                output = output.name(),
+                "layer surface closed: its output is gone"
+            );
+            had_focus |= self.keyboard_on(layer.wl_surface());
+            layer.layer_surface().send_close();
+            layer_map_for_output(output).unmap_layer(&layer);
+        }
+        if had_focus {
+            self.refocus();
+        }
+    }
+
     /// The output and layer of a layer surface.
     pub fn layer_for_surface(&self, surface: &WlSurface) -> Option<(Output, LayerSurface)> {
         self.space.outputs().find_map(|o| {
@@ -109,6 +130,7 @@ impl Reika {
             self.usable_area_changed(&output);
         }
         if !initial_sent {
+            Self::send_output_scale(&output, surface);
             layer.layer_surface().send_configure();
             return true;
         }

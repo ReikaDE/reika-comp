@@ -161,6 +161,16 @@ impl Reika {
             .map(|(_, s)| s.wl_surface())
     }
 
+    /// The output a lock surface was made for, mapped or not.
+    pub fn lock_surface_output(&self, surface: &WlSurface) -> Option<Output> {
+        let session = self.lock.session.as_ref()?;
+        session
+            .surfaces
+            .iter()
+            .find(|(_, s)| s.wl_surface() == surface)
+            .map(|(o, _)| o.clone())
+    }
+
     /// The lock surface that gets the keyboard: the one under the pointer,
     /// else the one that has it, else any.
     pub fn lock_focus(&self) -> Option<WlSurface> {
@@ -467,6 +477,7 @@ impl SessionLockHandler for Reika {
             });
         }
         output.enter(surface.wl_surface());
+        Self::send_output_scale(&output, surface.wl_surface());
         session.surfaces.push((output, surface));
     }
 }

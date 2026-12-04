@@ -306,6 +306,25 @@ impl Reika {
         }
     }
 
+    /// Tells a surface the scale of the output it goes on, before its first
+    /// buffer: a layer or lock surface names its output, which need not be
+    /// the one under the pointer (M3 part 4: a panel on a 150 % output drew
+    /// its first frame at 1).
+    pub fn send_output_scale(
+        output: &Output,
+        surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+    ) {
+        use smithay::wayland::{
+            compositor::{send_surface_state, with_states},
+            fractional_scale::with_fractional_scale,
+        };
+        let scale = output.current_scale();
+        with_states(surface, |states| {
+            with_fractional_scale(states, |fs| fs.set_preferred_scale(scale.fractional_scale()));
+            send_surface_state(surface, states, scale.integer_scale(), output.current_transform());
+        });
+    }
+
     /// Tells every Wayland surface the scale of the output it is mostly on
     /// (`wp_fractional_scale_v1`, and `wl_surface.preferred_buffer_scale`
     /// rounded up). Until M4 nothing did: clients drew at the integer scale

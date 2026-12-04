@@ -1520,6 +1520,8 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
         } = event
         {
             state.globals.push((name, interface, version));
+        } else if let wl_registry::Event::GlobalRemove { name } = event {
+            state.globals.retain(|g| g.0 != name);
         }
     }
 }

@@ -19,9 +19,12 @@ use smithay::{
         },
     },
     output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
-    reexports::calloop::{
-        LoopHandle,
-        timer::{TimeoutAction, Timer},
+    reexports::{
+        calloop::{
+            LoopHandle,
+            timer::{TimeoutAction, Timer},
+        },
+        wayland_server::backend::GlobalId,
     },
     utils::{Logical, Point, Rectangle, Transform},
 };
@@ -99,6 +102,8 @@ impl std::str::FromStr for OutputSpec {
 
 struct HeadlessOutput {
     output: Output,
+    /// Its `wl_output` global.
+    global: GlobalId,
     spec: OutputSpec,
     damage_tracker: OutputDamageTracker,
     target: GlesTexture,
@@ -335,6 +340,72 @@ fn display() -> Result<EGLDisplay, Box<dyn std::error::Error>> {
     Ok(display)
 }
 
+/// A connected virtual output with its global, not mapped yet.
+fn new_output(
+    state: &mut Reika,
+    renderer: &mut GlesRenderer,
+    name: String,
+    spec: &OutputSpec,
+    position: Point<i32, Logical>,
+) -> Result<HeadlessOutput, Box<dyn std::error::Error>> {
+    let output = Output::new(
+        name,
+        PhysicalProperties {
+            size: (0, 0).into(),
+            subpixel: Subpixel::Unknown,
+            make: "Reika".into(),
+            model: "Headless".into(),
+            serial_number: String::new(),
+        },
+    );
+    let global = output.create_global::<Reika>(&state.display_handle);
+    let mode = Mode {
+        size: (spec.width, spec.height).into(),
+        refresh: spec.refresh_hz * 1000,
+    };
+    output.change_current_state(
+        Some(mode),
+        Some(Transform::Normal),
+        Some(Scale::Fractional(spec.scale)),
+        Some(position),
+    );
+    output.set_preferred(mode);
+    let target: GlesTexture = renderer.create_buffer(Fourcc::Abgr8888, (spec.width, spec.height).into())?;
+    // Follows the output's scale when the settings change it.
+    let damage_tracker = OutputDamageTracker::from_output(&output);
+    let monitor = Monitor {
+        connector: output.name(),
+        make: "Reika".into(),
+        model: "Headless".into(),
+        modes: vec![ModeInfo {
+            width: spec.width as u16,
+            height: spec.height as u16,
+            refresh: mode.refresh as u32,
+            preferred: true,
+        }],
+        vrr_capable: true,
+        ..Monitor::default()
+    };
+    Ok(HeadlessOutput {
+        spec: spec.clone(),
+        output,
+        global,
+        damage_tracker,
+        target,
+        size: (spec.width, spec.height),
+        rendered: false,
+        off: false,
+        asleep: false,
+        connected: true,
+        monitor,
+        failing: false,
+        starting: false,
+        held: false,
+        frames: 0,
+        vrr: Vrr::Off,
+    })
+}
+
 /// Creates the outputs, placed left to right unless a position is given.
 pub fn init(state: &mut Reika, specs: &[OutputSpec]) -> Result<(), Box<dyn std::error::Error>> {
     let mut renderer = renderer()?;
@@ -344,68 +415,23 @@ pub fn init(state: &mut Reika, specs: &[OutputSpec]) -> Result<(), Box<dyn std::
     let any_placed = specs.iter().any(|s| s.position.is_some());
     let mut next_x = 0;
     for (i, spec) in specs.iter().enumerate() {
-        let output = Output::new(
-            format!("HEADLESS-{}", i + 1),
-            PhysicalProperties {
-                size: (0, 0).into(),
-                subpixel: Subpixel::Unknown,
-                make: "Reika".into(),
-                model: "Headless".into(),
-                serial_number: String::new(),
-            },
-        );
-        output.create_global::<Reika>(&state.display_handle);
-        let mode = Mode {
-            size: (spec.width, spec.height).into(),
-            refresh: spec.refresh_hz * 1000,
-        };
         let position = spec.position.unwrap_or_else(|| (next_x, 0).into());
-        output.change_current_state(
-            Some(mode),
-            Some(Transform::Normal),
-            Some(Scale::Fractional(spec.scale)),
-            Some(position),
-        );
-        output.set_preferred(mode);
-        state.space.map_output(&output, position);
+        let o = new_output(
+            state,
+            &mut renderer,
+            format!("HEADLESS-{}", i + 1),
+            spec,
+            position,
+        )?;
+        state.space.map_output(&o.output, position);
         let logical_width = (spec.width as f64 / spec.scale).round() as i32;
         next_x = next_x.max(position.x + logical_width);
-        let target: GlesTexture =
-            renderer.create_buffer(Fourcc::Abgr8888, (spec.width, spec.height).into())?;
-        // Follows the output's scale when the settings change it.
-        let damage_tracker = OutputDamageTracker::from_output(&output);
-        let monitor = Monitor {
-            connector: output.name(),
-            make: "Reika".into(),
-            model: "Headless".into(),
-            modes: vec![ModeInfo {
-                width: spec.width as u16,
-                height: spec.height as u16,
-                refresh: mode.refresh as u32,
-                preferred: true,
-            }],
-            vrr_capable: true,
-            ..Monitor::default()
-        };
         outputs.push(HeadlessOutput {
             spec: OutputSpec {
                 position: any_placed.then_some(position),
                 ..spec.clone()
             },
-            output,
-            damage_tracker,
-            target,
-            size: (spec.width, spec.height),
-            rendered: false,
-            off: false,
-            asleep: false,
-            connected: true,
-            monitor,
-            failing: false,
-            starting: false,
-            held: false,
-            frames: 0,
-            vrr: Vrr::Off,
+            ..o
         });
     }
     // With a render node (not software rendering), clients can use dmabufs.
@@ -619,18 +645,68 @@ pub fn release_held(state: &mut Reika, output: &Output) {
     }
 }
 
-/// Takes an output away for good, at once (tests).
-pub fn remove_output(state: &mut Reika, name: &str) {
+/// Plugs in a new virtual monitor, as a new connector would appear: a new
+/// output and `wl_output` global, placed by the layout (scripts' `plug`).
+/// Its name is `NAME`, or the next free `HEADLESS-N`. Returns the name.
+pub fn add_output(state: &mut Reika, spec: &OutputSpec, name: Option<&str>) -> Result<String, String> {
+    let Backend::Headless(b) = &state.backend else {
+        return Err("not the headless backend".into());
+    };
+    let taken = |n: &str| b.outputs.iter().any(|o| o.output.name() == n);
+    let name = match name {
+        Some(n) if taken(n) => return Err(format!("{n} is plugged in already")),
+        Some(n) => n.to_string(),
+        None => (1..)
+            .map(|i| format!("HEADLESS-{i}"))
+            .find(|n| !taken(n))
+            .expect("a free name"),
+    };
+    // The renderer is taken out while the state is borrowed for the global.
+    let Backend::Headless(mut b) = std::mem::replace(&mut state.backend, Backend::None) else {
+        unreachable!()
+    };
+    let position = spec.position.unwrap_or_default();
+    let made = new_output(state, &mut b.renderer, name.clone(), spec, position);
+    let result = made.map(|o| b.outputs.push(o)).map_err(|e| e.to_string());
+    state.backend = Backend::Headless(b);
+    result?;
+    tracing::info!(output = name, "output plugged in");
+    state.update_outputs();
+    Ok(name)
+}
+
+/// Takes an output away for good, at once, as an unplugged connector: its
+/// layer surfaces are closed, and its global goes (tests, and scripts'
+/// `unplug`). Whether there was one.
+pub fn remove_output(state: &mut Reika, name: &str) -> bool {
     let Backend::Headless(b) = &mut state.backend else {
-        return;
+        return false;
     };
     let Some(index) = b.outputs.iter().position(|o| o.output.name() == name) else {
-        return;
+        return false;
     };
-    let output = b.outputs.remove(index).output;
+    let removed = b.outputs.remove(index);
+    let output = removed.output;
+    tracing::info!(output = name, "output removed");
+    state.output_gone(&output);
+    // As on the hardware: clients get a moment to see the global go before
+    // it is destroyed.
+    state
+        .display_handle
+        .disable_global::<Reika>(removed.global.clone());
+    let global = removed.global;
+    let _ = state.loop_handle.insert_source(
+        Timer::from_duration(Duration::from_secs(5)),
+        move |_, _, state| {
+            state.display_handle.remove_global::<Reika>(global.clone());
+            TimeoutAction::Drop
+        },
+    );
     output.leave_all();
     state.space.unmap_output(&output);
     state.outputs_changed();
+    state.needs_redraw = true;
+    true
 }
 
 /// Renders every output whose contents changed and sends frame callbacks.
