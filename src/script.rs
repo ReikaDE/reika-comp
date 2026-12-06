@@ -132,6 +132,7 @@ pub fn parse(text: &str) -> Result<Vec<Command>, String> {
                     Some("minimize") => FramePart::Minimize,
                     Some("maximize") => FramePart::Maximize,
                     Some("close") => FramePart::Close,
+                    Some("screens") => FramePart::Screens,
                     _ => return Err(bad()),
                 };
                 Command::Button(num(1)? as usize, part)
@@ -264,15 +265,19 @@ impl Reika {
                     .elements()
                     .nth(n)
                     .and_then(|w| self.space.element_geometry(w));
-                if let Some(geo) = geo {
-                    let buttons =
-                        crate::decoration::controls(geo.size.w, crate::shell::BORDER, |v| v.round() as i32);
-                    let index = match part {
-                        crate::shell::FramePart::Minimize => 0,
-                        crate::shell::FramePart::Maximize => 1,
-                        _ => 2,
+                let window = self.space.elements().nth(n).cloned();
+                if let (Some(geo), Some(window)) = (geo, window) {
+                    let screens = window.data().screens_button;
+                    let buttons = crate::decoration::controls(
+                        geo.size.w,
+                        crate::shell::BORDER,
+                        |v| v.round() as i32,
+                        screens,
+                    );
+                    let Some(&((x, y, w, h), _)) = buttons.iter().find(|(_, p)| *p == part) else {
+                        tracing::warn!(?part, "script: the window has no such button");
+                        return;
                     };
-                    let (x, y, w, h) = buttons[index];
                     let at = (
                         geo.loc.x as f64 + x as f64 + w as f64 / 2.0,
                         geo.loc.y as f64 + y as f64 + h as f64 / 2.0,

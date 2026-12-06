@@ -15,6 +15,8 @@ pub enum Glyph {
     Minimize,
     Maximize,
     Close,
+    /// Move to another screen.
+    Screens,
 }
 
 fn path(glyph: Glyph) -> tiny_skia::Path {
@@ -37,6 +39,14 @@ fn path(glyph: Glyph) -> tiny_skia::Path {
             pb.line_to(18.0, 17.0);
         }
         Glyph::Maximize => rect(&mut pb, 6.0, 6.0, 18.0, 18.0),
+        Glyph::Screens => {
+            rect(&mut pb, 2.0, 5.0, 13.0, 13.0);
+            rect(&mut pb, 15.0, 8.0, 22.0, 18.0);
+            pb.move_to(5.0, 17.0);
+            pb.line_to(10.0, 17.0);
+            pb.move_to(7.5, 13.0);
+            pb.line_to(7.5, 17.0);
+        }
         Glyph::Close => {
             pb.move_to(6.0, 6.0);
             pb.line_to(18.0, 18.0);

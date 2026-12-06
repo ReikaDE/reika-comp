@@ -10,6 +10,7 @@ mod input_method;
 mod layer;
 pub mod output_management;
 mod seat;
+pub mod shell;
 pub mod tearing;
 pub mod window_list;
 pub mod workspace;
@@ -56,6 +57,10 @@ impl FractionalScaleHandler for Reika {
         }
     }
 }
+
+// Icon names are read from the surface's state when the window lists
+// refresh; pixels are not passed on yet.
+impl smithay::wayland::xdg_toplevel_icon::XdgToplevelIconHandler for Reika {}
 
 impl smithay::wayland::xdg_foreign::XdgForeignHandler for Reika {
     fn xdg_foreign_state(&mut self) -> &mut smithay::wayland::xdg_foreign::XdgForeignState {

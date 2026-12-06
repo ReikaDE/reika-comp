@@ -274,6 +274,13 @@ pub enum Action {
     Minimize,
     Fullscreen,
     Spawn(String),
+    /// Move the focused window to the next screen to the right or left.
+    MoveToScreen {
+        right: bool,
+    },
+    /// Asks the shell for the launcher; without a shell, runs the command,
+    /// if there is one.
+    Launcher(Option<String>),
     /// The same, also while the session is locked.
     SpawnLocked(String),
     /// Run the locker.
@@ -339,6 +346,14 @@ impl std::str::FromStr for Action {
                     Action::MoveToDesktop(n - 1)
                 });
             }
+            "move-to-screen" => {
+                return match arg {
+                    "right" => Ok(Action::MoveToScreen { right: true }),
+                    "left" => Ok(Action::MoveToScreen { right: false }),
+                    _ => Err("move-to-screen needs left or right".into()),
+                };
+            }
+            "launcher" => return Ok(Action::Launcher((!arg.is_empty()).then(|| arg.to_string()))),
             "spawn" | "spawn-locked" if arg.is_empty() => return Err(format!("{name} needs a command")),
             "spawn" => return Ok(Action::Spawn(arg.to_string())),
             "spawn-locked" => return Ok(Action::SpawnLocked(arg.to_string())),
@@ -749,9 +764,10 @@ mod tests {
             })
         );
         assert_eq!(b.get(alt, Keysym::F4), Some(&Action::Close));
-        assert!(b.meta_tap.is_none());
-        // Every built-in binding parses.
-        assert_eq!(b.keys.len(), s.bindings.len());
+        // A tap of Meta asks the shell for the launcher.
+        assert_eq!(b.meta_tap, Some(Action::Launcher(None)));
+        // Every built-in binding parses (the tap is not a key).
+        assert_eq!(b.keys.len() + 1, s.bindings.len());
     }
 
     /// Every key in the defaults is a setting the compositor reads (a key

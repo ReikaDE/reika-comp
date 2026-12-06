@@ -49,6 +49,8 @@ pub enum FramePart {
     Minimize,
     Maximize,
     Close,
+    /// Move to another screen (shown with more than one).
+    Screens,
     /// Resize handle, as xdg resize edges.
     Edge(xdg_toplevel::ResizeEdge),
 }
@@ -133,6 +135,8 @@ pub struct WindowData {
     pub taskbar_rect: Option<(Weak<WlSurface>, Rectangle<i32, Logical>)>,
     /// Frame part under the pointer, for hover colors.
     pub hover: Option<FramePart>,
+    /// The frame has the screens button: more than one screen is on.
+    pub screens_button: bool,
     /// The desktop the window is on (`Desk::id`; 0 before it is mapped).
     pub desk: u32,
     /// The tile the window is snapped to.
@@ -467,9 +471,9 @@ impl ReikaWindow {
         }
         let title = self.titlebar_height() as f64;
         if p.y < b + title {
-            let buttons = controls(frame.size.w, BORDER, |v| v.round() as i32);
-            let parts = [FramePart::Minimize, FramePart::Maximize, FramePart::Close];
-            for ((x, y, w, h), part) in buttons.into_iter().zip(parts) {
+            let screens = self.data().screens_button;
+            let buttons = controls(frame.size.w, BORDER, |v| v.round() as i32, screens);
+            for ((x, y, w, h), part) in buttons {
                 let (x, y, w, h) = (x as f64, y as f64, w as f64, h as f64);
                 if p.x >= x && p.x < x + w && p.y >= y && p.y < y + h {
                     return Some(part);
@@ -493,6 +497,7 @@ impl ReikaWindow {
             location + client.loc.to_physical_precise_round(scale),
             client.size.to_physical_precise_round(scale),
         );
+        let screens = self.data().screens_button;
         let input = FrameInput {
             client,
             scale: scale.x,
@@ -500,6 +505,7 @@ impl ReikaWindow {
             square: self.is_maximized() || self.data().snap.is_some(),
             hover: self.data().hover,
             title: self.title(),
+            screens,
         };
         let mut data = self.data();
         let WindowData { style, frame, .. } = &mut *data;

@@ -257,6 +257,13 @@ impl Reika {
                 tracing::info!(command, "not started while logging out")
             }
             Action::Spawn(command) => self.spawn_program(&command),
+            Action::MoveToScreen { right } => {
+                if let Some(window) = self.focused_window() {
+                    self.move_to_screen(&window, right);
+                }
+            }
+            Action::Launcher(_) if self.logging_out() => tracing::info!("no launcher while logging out"),
+            Action::Launcher(fallback) => self.ask_for_launcher(fallback.as_deref()),
             Action::SpawnLocked(command) => self.spawn(&command),
             Action::Lock => self.start_locker(),
             Action::SwitchVt(vt) => self.backend.change_vt(vt),
@@ -481,6 +488,7 @@ impl Reika {
                         self.toggle_maximize(&window)
                     }
                     FramePart::Minimize => self.minimize(&window),
+                    FramePart::Screens => self.move_to_screen(&window, true),
                     _ => {}
                 }
             }

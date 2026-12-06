@@ -1,0 +1,116 @@
+// SPDX-FileCopyrightText: 2026 ReikaDE contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! A shell: a client of `reika_shell_v1`, on top of the wlr window list.
+
+use reika_protocols::client::shell::{
+    reika_shell_manager_v1::{self, ReikaShellManagerV1},
+    reika_shell_window_v1::{self, ReikaShellWindowV1},
+};
+use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
+use wayland_protocols_wlr::foreign_toplevel::v1::client::zwlr_foreign_toplevel_handle_v1::ZwlrForeignToplevelHandleV1;
+
+use super::{ClientState, TestClient};
+
+/// What the shell was told.
+#[derive(Debug, Default)]
+pub struct ShellEvents {
+    /// `launcher` events: the output named.
+    pub launcher: Vec<String>,
+    /// `primary_output` events, in order.
+    pub primary: Vec<String>,
+    pub windows: Vec<Extras>,
+}
+
+/// One `reika_shell_window_v1`, with the latest of each event.
+#[derive(Debug, Clone)]
+pub struct Extras {
+    pub window: ReikaShellWindowV1,
+    pub handle: ZwlrForeignToplevelHandleV1,
+    pub attention: Option<bool>,
+    pub desktop: Option<u32>,
+    pub icon: Option<String>,
+    pub log: Vec<String>,
+}
+
+impl TestClient {
+    pub fn shell(&mut self) -> ReikaShellManagerV1 {
+        self.bind_global("reika_shell_manager_v1", 1, ())
+    }
+
+    /// Asks for the extras of the window list's handle for `title`.
+    pub fn shell_window(&mut self, shell: &ReikaShellManagerV1, title: &str) -> ReikaShellWindowV1 {
+        let handle = self.wlr(title).handle.clone();
+        let qh = self.queue.handle();
+        let window = shell.get_window(&handle, &qh, ());
+        self.state.shell.windows.push(Extras {
+            window: window.clone(),
+            handle,
+            attention: None,
+            desktop: None,
+            icon: None,
+            log: Vec::new(),
+        });
+        window
+    }
+
+    pub fn extras(&self, title: &str) -> &Extras {
+        let handle = &self.wlr(title).handle;
+        self.state
+            .shell
+            .windows
+            .iter()
+            .find(|e| e.handle == *handle && e.window.is_alive())
+            .unwrap_or_else(|| panic!("no extras for {title:?}"))
+    }
+}
+
+impl Dispatch<ReikaShellManagerV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &ReikaShellManagerV1,
+        event: reika_shell_manager_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            reika_shell_manager_v1::Event::Launcher { output } => state.shell.launcher.push(output),
+            reika_shell_manager_v1::Event::PrimaryOutput { output } => state.shell.primary.push(output),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+}
+
+impl Dispatch<ReikaShellWindowV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        window: &ReikaShellWindowV1,
+        event: reika_shell_window_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let extras = state
+            .shell
+            .windows
+            .iter_mut()
+            .find(|e| e.window == *window)
+            .expect("a window object");
+        extras.log.push(match event {
+            reika_shell_window_v1::Event::Attention { asks } => {
+                extras.attention = Some(asks == 1);
+                format!("attention {asks}")
+            }
+            reika_shell_window_v1::Event::Desktop { number } => {
+                extras.desktop = Some(number);
+                format!("desktop {number}")
+            }
+            reika_shell_window_v1::Event::Icon { name } => {
+                extras.icon = Some(name.clone());
+                format!("icon {name}")
+            }
+            other => panic!("unexpected {other:?}"),
+        });
+    }
+}

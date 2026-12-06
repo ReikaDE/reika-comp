@@ -30,6 +30,8 @@ pub struct OutputRule {
     pub vrr: Option<Vrr>,
     pub color_mode: Option<crate::color::Mode>,
     pub bit_depth: Option<u8>,
+    /// The primary screen: the full panel and the desktop's icons.
+    pub primary: Option<bool>,
 }
 
 /// Variable refresh rate policy.

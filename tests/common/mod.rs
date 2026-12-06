@@ -12,6 +12,7 @@ pub mod displays;
 pub mod lock;
 pub mod power;
 pub mod presentation;
+pub mod shell;
 pub mod taskbar;
 
 use std::{
@@ -537,6 +538,7 @@ pub struct ClientState {
     pub power: power::PowerEvents,
     pub presentation: presentation::PresentationEvents,
     pub clipboard: clipboard::ClipboardEvents,
+    pub shell: shell::ShellEvents,
     /// `xdg-foreign`: handles received, and how many imports have ended.
     pub foreign_handles: Vec<String>,
     pub foreign_ended: u32,

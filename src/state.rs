@@ -80,6 +80,7 @@ pub struct Reika {
     pub next_desk_id: u32,
     pub workspaces: crate::wayland::workspace::WorkspaceState,
     pub window_lists: crate::wayland::window_list::WindowListState,
+    pub shell: crate::wayland::shell::ShellState,
     pub lock: crate::lock::LockState,
     pub session: crate::session::SessionLink,
     pub idle: crate::idle::IdleState,
@@ -156,6 +157,8 @@ pub struct Reika {
     pub xdisplay: Option<u32>,
     pub xdg_activation_state: smithay::wayland::xdg_activation::XdgActivationState,
     pub xdg_foreign_state: smithay::wayland::xdg_foreign::XdgForeignState,
+    /// `xdg-toplevel-icon`: icon names reach the shell (`reika_shell_v1`).
+    pub toplevel_icons: smithay::wayland::xdg_toplevel_icon::XdgToplevelIconManager,
     pub shortcuts_inhibit_state: smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState,
     /// The input method's candidate popup (drawn above every layer).
     pub im_popup: Option<smithay::wayland::input_method::PopupSurface>,
@@ -244,6 +247,7 @@ impl Reika {
         // Also for sandboxed programs: a window of another program can only
         // be named by its handle, which cannot be guessed.
         let xdg_foreign_state = smithay::wayland::xdg_foreign::XdgForeignState::new::<Self>(&dh);
+        let toplevel_icons = smithay::wayland::xdg_toplevel_icon::XdgToplevelIconManager::new::<Self>(&dh);
         crate::wayland::tearing::init(&dh);
         smithay::wayland::text_input::TextInputManagerState::new::<Self>(&dh);
         smithay::wayland::input_method::InputMethodManagerState::new::<Self, _>(&dh, privilege::unsandboxed);
@@ -331,6 +335,7 @@ impl Reika {
             next_desk_id: 0,
             workspaces: crate::wayland::workspace::WorkspaceState::new(&dh_for_xwayland),
             window_lists: crate::wayland::window_list::WindowListState::new(&dh_for_xwayland),
+            shell: crate::wayland::shell::ShellState::new(&dh_for_xwayland),
             lock: crate::lock::LockState::new(&dh_for_xwayland),
             session: Default::default(),
             idle,
@@ -382,6 +387,7 @@ impl Reika {
             xdisplay: None,
             xdg_activation_state,
             xdg_foreign_state,
+            toplevel_icons,
             shortcuts_inhibit_state,
             last_button_serial: None,
             im_popup: None,
@@ -452,6 +458,8 @@ impl Reika {
         self.refresh_idle();
         self.refresh_output_management();
         self.refresh_workspaces();
+        self.refresh_shell();
+        self.refresh_screens_buttons();
         self.refresh_window_lists();
         if self.needs_redraw {
             self.update_surface_scales();

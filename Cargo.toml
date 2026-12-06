@@ -12,6 +12,8 @@ repository = "https://github.com/ReikaDE/reika-comp"
 # Every crate uses ReikaDE/smithay at the revision in reika-epoch/pins.env.
 smithay = { git = "https://github.com/ReikaDE/smithay", rev = "f30a9c5c41cedf67118f79a956d7a646adaf9459", default-features = false }
 smithay-drm-extras = { git = "https://github.com/ReikaDE/smithay", rev = "f30a9c5c41cedf67118f79a956d7a646adaf9459" }
+# Reika's private protocols, at PROTOCOLS_REV in reika-epoch/pins.env.
+reika-protocols = { git = "https://github.com/ReikaDE/reika-protocols", rev = "439b55365dd5f1a6a442cf56131370283bc18a1d" }
 
 [package]
 name = "reika-comp"
@@ -25,6 +27,7 @@ repository.workspace = true
 libc = "0.2"
 png = "0.18"
 reika-config = { path = "config" }
+reika-protocols = { workspace = true, features = ["server"] }
 smithay-drm-extras.workspace = true
 cosmic-text = "0.19"
 serde = { version = "1", features = ["derive"] }
@@ -57,6 +60,7 @@ wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }
 wayland-protocols-wlr = { version = "0.3.12", features = ["client"] }
 wayland-protocols-misc = { version = "0.3.12", features = ["client"] }
 tempfile = "3"
+reika-protocols = { workspace = true, features = ["client"] }
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

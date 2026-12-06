@@ -63,6 +63,8 @@ rules = []
 # [[outputs]]
 # match = "DP-1"
 # position = [0, 0]        # logical pixels; the others go to the right
+# primary = true           # the full panel and the desktop's icons go
+#                          # here; without it, the leftmost monitor
 #
 # [[outputs]]
 # match = "eDP-1"
@@ -221,6 +223,14 @@ locker = "swaylock -f"
 #   move-to-desktop-next, move-to-desktop-previous
 #                                 Move the focused window to the desktop to
 #                                 the right or left, and go along with it
+#   launcher [COMMAND]            Open or close Reika's launcher, on the
+#                                 screen with the pointer. Without Reika's
+#                                 shell, run COMMAND instead, if given
+#   move-to-screen left, move-to-screen right
+#                                 Move the focused window to the next screen
+#                                 that way (around at the end), keeping its
+#                                 size; also the screens button in its title
+#                                 bar
 #   spawn COMMAND                 Run COMMAND with /bin/sh
 #   spawn-locked COMMAND          The same, also while the session is locked
 #                                 (but not as a tap of Meta). Anyone at the
@@ -245,6 +255,8 @@ locker = "swaylock -f"
 "Meta+Right" = "snap right"
 "Meta+Up" = "snap maximize"
 "Meta+Down" = "restore"
+"Meta+Shift+Left" = "move-to-screen left"
+"Meta+Shift+Right" = "move-to-screen right"
 "Ctrl+Alt+Left" = "desktop-previous"
 "Ctrl+Alt+Right" = "desktop-next"
 # Not Ctrl+Alt+Shift: with the common xkb option grp:alt_shift_toggle,
@@ -265,8 +277,7 @@ locker = "swaylock -f"
 "Ctrl+Shift+F6" = "move-to-desktop 6"
 "Ctrl+Alt+L" = "lock"
 "Ctrl+Alt+BackSpace" = "quit"
-# The launcher arrives with reika-shell; until then, for example:
-# "Meta" = "spawn fuzzel"
+"Meta" = "launcher"
 # Volume, brightness, and playback.
 "XF86AudioRaiseVolume" = "spawn-locked wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+"
 "XF86AudioLowerVolume" = "spawn-locked wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-"

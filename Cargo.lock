@@ -1349,6 +1349,7 @@ dependencies = [
  "libc",
  "png 0.18.1",
  "reika-config",
+ "reika-protocols",
  "serde",
  "smithay",
  "smithay-drm-extras",
@@ -1373,6 +1374,19 @@ dependencies = [
  "serde",
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
+]
+
+[[package]]
+name = "reika-protocols"
+version = "0.1.0"
+source = "git+https://github.com/ReikaDE/reika-protocols?rev=439b55365dd5f1a6a442cf56131370283bc18a1d#439b55365dd5f1a6a442cf56131370283bc18a1d"
+dependencies = [
+ "bitflags 2.13.2",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols-wlr",
+ "wayland-scanner",
+ "wayland-server",
 ]
 
 [[package]]

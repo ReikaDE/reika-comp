@@ -46,15 +46,30 @@ pub struct Bitmap {
 /// Title bar controls, left to right (minimize, maximize, close), as
 /// `(x, y, w, h)` from the frame's top-left. `rd` turns design pixels into
 /// the unit wanted (logical for hit testing, device pixels for drawing).
-pub fn controls(width: i32, border: i32, rd: impl Fn(f64) -> i32) -> [(i32, i32, i32, i32); 3] {
-    // Three 26×22 buttons, 2 apart, 10 from the right edge, 4 below the top.
+pub fn controls(
+    width: i32,
+    border: i32,
+    rd: impl Fn(f64) -> i32,
+    screens: bool,
+) -> Vec<((i32, i32, i32, i32), FramePart)> {
+    // 26×22 buttons, 2 apart, 10 from the right edge, 4 below the top:
+    // the screens button (with more than one screen), minimize, maximize,
+    // close.
     let right = width - border - rd(10.0);
     let (w, h, gap, y) = (rd(26.0), rd(22.0), rd(2.0), border + rd(4.0));
-    [
-        (right - 3 * w - 2 * gap, y, w, h),
-        (right - 2 * w - gap, y, w, h),
-        (right - w, y, w, h),
-    ]
+    let mut parts = vec![FramePart::Minimize, FramePart::Maximize, FramePart::Close];
+    if screens {
+        parts.insert(0, FramePart::Screens);
+    }
+    let n = parts.len() as i32;
+    parts
+        .into_iter()
+        .enumerate()
+        .map(|(i, part)| {
+            let from_right = n - i as i32;
+            ((right - from_right * w - (from_right - 1) * gap, y, w, h), part)
+        })
+        .collect()
 }
 
 /// Theme values a frame is drawn with; straight sRGB colors.
@@ -133,6 +148,8 @@ pub struct FrameInput {
     pub square: bool,
     pub hover: Option<FramePart>,
     pub title: String,
+    /// The button that moves the window to another screen.
+    pub screens: bool,
 }
 
 /// Per-window state that keeps damage tracking and texture uploads to changes.
@@ -433,18 +450,16 @@ fn titlebar(
     upload(renderer, &icon, rect(b + rd(12.0), icon_y, icon_size, icon_size))?;
 
     // Controls: 14 px glyphs centered in their buttons.
-    let buttons = controls(width, b, rd);
+    let buttons = controls(width, b, rd, input.screens);
     let glyph_size = rd(14.0);
     let mut hover = None;
-    for (i, (glyph, part)) in [
-        (Glyph::Minimize, FramePart::Minimize),
-        (Glyph::Maximize, FramePart::Maximize),
-        (Glyph::Close, FramePart::Close),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let (x, y, w, h) = buttons[i];
+    for &((x, y, w, h), part) in &buttons {
+        let glyph = match part {
+            FramePart::Screens => Glyph::Screens,
+            FramePart::Minimize => Glyph::Minimize,
+            FramePart::Maximize => Glyph::Maximize,
+            _ => Glyph::Close,
+        };
         let hovered = input.hover == Some(part);
         let color = if hovered && part == FramePart::Close {
             style.on_neon
@@ -475,7 +490,7 @@ fn titlebar(
     // Title: body type, 8 after the icon, up to 8 before the controls,
     // vertically centered on its line height.
     let text_x = b + rd(12.0) + icon_size + rd(8.0);
-    let max_w = (buttons[0].0 - rd(8.0) - text_x) as f32;
+    let max_w = (buttons[0].0.0 - rd(8.0) - text_x) as f32;
     let color = if input.active { style.ink } else { style.ink_muted };
     let line_h = style.line_px * s as f32;
     if let Some(bitmap) = text::line(

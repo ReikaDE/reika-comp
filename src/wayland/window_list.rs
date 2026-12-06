@@ -32,6 +32,8 @@ use smithay::{
     },
 };
 
+use reika_protocols::server::shell::reika_shell_window_v1::ReikaShellWindowV1;
+
 use crate::{
     privilege::{self, Group},
     shell::ReikaWindow,
@@ -79,6 +81,17 @@ struct Sent {
     state: Vec<wlr_handle::State>,
     outputs: Vec<WlOutput>,
     parent: Option<u64>,
+    /// The shell's `reika_shell_window_v1` objects for this handle.
+    extras: Vec<Extras>,
+}
+
+/// What a `reika_shell_window_v1` was told; `None` until it is.
+#[derive(Debug)]
+struct Extras {
+    resource: ReikaShellWindowV1,
+    attention: Option<bool>,
+    desktop: Option<u32>,
+    icon: Option<String>,
 }
 
 /// A window as the lists show it.
@@ -89,6 +102,11 @@ struct View {
     state: Vec<wlr_handle::State>,
     output: Option<Output>,
     parent: Option<u64>,
+    attention: bool,
+    /// From 1.
+    desktop: u32,
+    /// The icon theme name from `xdg-toplevel-icon`, or empty.
+    icon: String,
 }
 
 pub struct ManagerGlobal;
@@ -181,6 +199,9 @@ impl Reika {
         if self.minimized.contains(window) {
             state.push(State::Minimized);
         }
+        // Not inside the struct below: a borrow of the window's data would
+        // last to its end.
+        let attention = window.data().urgent;
         View {
             id: listed.id,
             title: window.title(),
@@ -191,6 +212,28 @@ impl Reika {
             // window that leaves, and it could not be restored.
             output: self.window_output(window),
             parent: self.listed_parent(listed),
+            attention,
+            desktop: self.window_desk(window) as u32 + 1,
+            icon: window.wl_surface().map(|s| icon_name(&s)).unwrap_or_default(),
+        }
+    }
+
+    /// A `reika_shell_window_v1` for a handle: its events go out with the
+    /// handle's next `done`, on the next round. A handle that is closed
+    /// (or not a window list's) gets nothing.
+    pub fn add_window_extras(&mut self, handle: &ZwlrForeignToplevelHandleV1, resource: ReikaShellWindowV1) {
+        let managers = &mut self.window_lists.managers;
+        let sent = managers
+            .iter_mut()
+            .flat_map(|m| &mut m.windows)
+            .find(|s| s.handle == *handle);
+        if let Some(sent) = sent {
+            sent.extras.push(Extras {
+                resource,
+                attention: None,
+                desktop: None,
+                icon: None,
+            });
         }
     }
 
@@ -308,6 +351,7 @@ impl Manager {
                     state: Vec::new(),
                     outputs: Vec::new(),
                     parent: None,
+                    extras: Vec::new(),
                 });
             }
         }
@@ -388,6 +432,25 @@ impl Sent {
                 changed = true;
             }
             self.parent = view.parent;
+        }
+
+        self.extras.retain(|e| e.resource.is_alive());
+        for extras in &mut self.extras {
+            if extras.attention != Some(view.attention) {
+                extras.resource.attention(view.attention.into());
+                extras.attention = Some(view.attention);
+                changed = true;
+            }
+            if extras.desktop != Some(view.desktop) {
+                extras.resource.desktop(view.desktop);
+                extras.desktop = Some(view.desktop);
+                changed = true;
+            }
+            if extras.icon.as_ref() != Some(&view.icon) {
+                extras.resource.icon(view.icon.clone());
+                extras.icon = Some(view.icon.clone());
+                changed = true;
+            }
         }
         changed
     }
@@ -490,4 +553,14 @@ impl Dispatch2<ZwlrForeignToplevelHandleV1, Reika> for HandleData {
             state.window_list_request(&window, request);
         }
     }
+}
+
+/// The icon theme name a program gave its window (`xdg-toplevel-icon`), or
+/// empty. Icons given only as pixels are not passed on yet.
+fn icon_name(surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface) -> String {
+    use smithay::wayland::{compositor::with_states, xdg_toplevel_icon::ToplevelIconCachedState};
+    with_states(surface, |states| {
+        let mut cached = states.cached_state.get::<ToplevelIconCachedState>();
+        cached.current().icon_name().unwrap_or_default().to_string()
+    })
 }

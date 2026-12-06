@@ -137,6 +137,11 @@ pub fn default_path() -> Option<PathBuf> {
 }
 
 impl Displays {
+    /// The connected monitors, enabled or not.
+    pub fn monitors(&self) -> &[Monitor] {
+        &self.monitors
+    }
+
     pub fn load(path: Option<PathBuf>) -> Displays {
         let mut displays = Displays {
             path,

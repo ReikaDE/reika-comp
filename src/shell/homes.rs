@@ -189,6 +189,55 @@ impl Reika {
         }
     }
 
+    /// Moves a shown window to the next screen to the right (or left),
+    /// wrapping around: Meta+Shift+Right and Left, and the title bar's
+    /// screens button. It keeps its logical size and its place in the
+    /// usable area; maximized, snapped, and fullscreen windows are fitted
+    /// there again.
+    pub fn move_to_screen(&mut self, window: &ReikaWindow, right: bool) {
+        if !self.space.elements().any(|w| w == window) {
+            return;
+        }
+        let mut outputs = self.outputs();
+        if outputs.len() < 2 {
+            return;
+        }
+        outputs.sort_by_key(|o| {
+            let p = o.current_location();
+            (p.x, p.y)
+        });
+        let (Some(loc), Some(from)) = (self.window_location(window), self.window_output(window)) else {
+            return;
+        };
+        let Some(i) = outputs.iter().position(|o| *o == from) else {
+            return;
+        };
+        let n = outputs.len();
+        let to = outputs[if right { (i + 1) % n } else { (i + n - 1) % n }].clone();
+        let (from_area, to_area) = (self.work_area(&from), self.work_area(&to));
+        let moved =
+            |p: Point<i32, Logical>, size| clamp_to_area(to_area.loc + (p - from_area.loc), size, to_area);
+        tracing::info!(
+            title = window.title(),
+            output = to.name(),
+            "window moves to another screen"
+        );
+        self.forget_home(window);
+        let special = window.pending_has(State::Maximized)
+            || window.pending_has(State::Fullscreen)
+            || window.data().snap.is_some();
+        if special {
+            let restore = window.data().restore;
+            if let Some(r) = restore {
+                window.data().restore.as_mut().expect("restore").loc = moved(r.loc, r.size);
+            }
+            self.fit(window, &to);
+        } else {
+            self.place(window, moved(loc, window.coming_size()));
+        }
+        window.data().anim = None;
+    }
+
     /// Fits a maximized, snapped, or fullscreen window to an output.
     fn fit(&mut self, window: &ReikaWindow, output: &Output) {
         let snap = window.data().snap;

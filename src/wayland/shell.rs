@@ -1,0 +1,181 @@
+// SPDX-FileCopyrightText: 2026 ReikaDE contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! `reika_shell_v1` (from `reika-protocols`): what Reika's shell needs from
+//! the compositor. The launcher request (the `launcher` action), the
+//! primary screen, and per window what the window lists leave out
+//! (attention, desktop, icon), on top of the `wlr-foreign-toplevel` handles
+//! (`window_list.rs` sends those with each handle's `done`).
+//!
+//! Only clients with the `windows` privilege see it, as the window lists.
+
+use reika_protocols::server::shell::{
+    reika_shell_manager_v1::{self, ReikaShellManagerV1},
+    reika_shell_window_v1::{self, ReikaShellWindowV1},
+};
+use smithay::{
+    reexports::wayland_server::{Client, DataInit, DisplayHandle, New, Resource, backend::ClientId},
+    wayland::{Dispatch2, GlobalDispatch2},
+};
+
+use crate::{
+    privilege::{self, Group},
+    state::Reika,
+};
+
+#[derive(Debug, Default)]
+pub struct ShellState {
+    managers: Vec<ReikaShellManagerV1>,
+    /// The primary screen the shells were last told about.
+    primary: String,
+}
+
+pub struct ShellGlobal;
+
+pub struct ManagerData;
+
+pub struct WindowData;
+
+impl ShellState {
+    pub fn new(dh: &DisplayHandle) -> ShellState {
+        dh.create_global::<Reika, ReikaShellManagerV1, _>(1, ShellGlobal);
+        ShellState::default()
+    }
+}
+
+impl Reika {
+    /// Whether a shell listens.
+    pub fn has_shell(&self) -> bool {
+        self.shell.managers.iter().any(|m| m.is_alive())
+    }
+
+    /// The `launcher` action: tells every shell, on the pointer's screen.
+    /// Without a shell, `fallback` runs instead, if there is one.
+    pub fn ask_for_launcher(&mut self, fallback: Option<&str>) {
+        if self.has_shell() {
+            let output = self.active_output().map(|o| o.name()).unwrap_or_default();
+            tracing::debug!(output, "launcher");
+            for manager in &self.shell.managers {
+                manager.launcher(output.clone());
+            }
+        } else if let Some(command) = fallback {
+            self.spawn_program(command);
+        } else {
+            tracing::info!("launcher: no shell, and no other launcher set");
+        }
+    }
+
+    /// The primary screen: the one `[[outputs]]` marks `primary`, else the
+    /// leftmost (then topmost) one that is on. Empty when none is on.
+    pub fn primary_output(&self) -> String {
+        let outputs = self.outputs();
+        let monitors = self.displays.monitors();
+        let marked = monitors.iter().filter(|m| {
+            let rules = crate::outputs::matching(monitors, m, &self.settings.outputs);
+            rules.filter_map(|r| r.primary).last() == Some(true)
+        });
+        for monitor in marked {
+            if outputs.iter().any(|o| o.name() == monitor.connector) {
+                return monitor.connector.clone();
+            }
+        }
+        let place = |o: &smithay::output::Output| {
+            let p = o.current_location();
+            (p.x, p.y)
+        };
+        outputs
+            .iter()
+            .min_by_key(|o| place(o))
+            .map(|o| o.name())
+            .unwrap_or_default()
+    }
+
+    /// The title bar's screens button shows while more than one screen is on.
+    pub fn refresh_screens_buttons(&mut self) {
+        let many = self.space.outputs().nth(1).is_some();
+        for window in self.all_windows() {
+            let mut data = window.data();
+            if data.screens_button != many {
+                data.screens_button = many;
+                self.needs_redraw = true;
+            }
+        }
+    }
+
+    /// Tells the shells when the primary screen changes.
+    pub fn refresh_shell(&mut self) {
+        self.shell.managers.retain(|m| m.is_alive());
+        if self.shell.managers.is_empty() {
+            return;
+        }
+        let primary = self.primary_output();
+        if primary != self.shell.primary {
+            tracing::info!(output = primary, "primary screen");
+            for manager in &self.shell.managers {
+                manager.primary_output(primary.clone());
+            }
+            self.shell.primary = primary;
+        }
+    }
+}
+
+impl GlobalDispatch2<ReikaShellManagerV1, Reika> for ShellGlobal {
+    fn bind(
+        &self,
+        state: &mut Reika,
+        _dh: &DisplayHandle,
+        _client: &Client,
+        resource: New<ReikaShellManagerV1>,
+        data_init: &mut DataInit<'_, Reika>,
+    ) {
+        let manager = data_init.init(resource, ManagerData);
+        let primary = state.primary_output();
+        manager.primary_output(primary.clone());
+        state.shell.primary = primary;
+        state.shell.managers.push(manager);
+    }
+
+    fn can_view(&self, client: &Client) -> bool {
+        privilege::has(client, Group::Windows)
+    }
+}
+
+impl Dispatch2<ReikaShellManagerV1, Reika> for ManagerData {
+    fn request(
+        &self,
+        state: &mut Reika,
+        _client: &Client,
+        _resource: &ReikaShellManagerV1,
+        request: reika_shell_manager_v1::Request,
+        _dh: &DisplayHandle,
+        data_init: &mut DataInit<'_, Reika>,
+    ) {
+        match request {
+            reika_shell_manager_v1::Request::GetWindow { id, handle } => {
+                let window = data_init.init(id, WindowData);
+                state.add_window_extras(&handle, window);
+            }
+            reika_shell_manager_v1::Request::Destroy => {}
+            _ => {}
+        }
+    }
+
+    fn destroyed(&self, state: &mut Reika, _client: ClientId, resource: &ReikaShellManagerV1) {
+        state.shell.managers.retain(|m| m != resource);
+    }
+}
+
+impl Dispatch2<ReikaShellWindowV1, Reika> for WindowData {
+    fn request(
+        &self,
+        _state: &mut Reika,
+        _client: &Client,
+        _resource: &ReikaShellWindowV1,
+        _request: reika_shell_window_v1::Request,
+        _dh: &DisplayHandle,
+        _data_init: &mut DataInit<'_, Reika>,
+    ) {
+        // Only destroy, which needs nothing: the window list drops dead
+        // objects on its next round.
+    }
+}
