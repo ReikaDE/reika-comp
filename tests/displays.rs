@@ -257,7 +257,8 @@ fn a_client_may_stop_or_release_what_it_has() {
     f.roundtrip(&mut stopped);
     assert_eq!(stopped.state.displays.finished, 1);
 
-    // It keeps the released one as it is, and hears nothing of it.
+    // It keeps the released one as it is, and hears nothing of it. Only
+    // its place follows the edge of the one that shrinks.
     c.head(TWO).handle.release();
     c.head(ONE).modes[1].handle.release();
     let at = c.state.displays.heads.iter().position(|h| h.name == TWO).unwrap();
@@ -265,7 +266,7 @@ fn a_client_may_stop_or_release_what_it_has() {
     f.roundtrip(&mut c);
     let ask = set(|a| a.scale = Some(2.0));
     assert_eq!(f.ask(&mut c, false, &[(ONE, ask)]), "succeeded");
-    assert_eq!(geometry(&f, TWO), Some(((1280, 0), (1280, 800), 1.0)));
+    assert_eq!(geometry(&f, TWO), Some(((640, 0), (1280, 800), 1.0)));
     connect(&mut f, TWO, false);
     f.roundtrip(&mut c);
     f.roundtrip(&mut stopped);
@@ -304,9 +305,11 @@ fn changes_are_applied_together_and_windows_follow() {
     f.roundtrip(&mut a);
     assert_eq!(a.last_configure(&maximized).size.0, 1024 - 2, "refitted");
 
-    // A smaller one, which is drawn at its size.
+    // A smaller one, which is drawn at its size. The one right of it
+    // follows its edge.
     let ask = set(|a| a.mode = Some(2));
     assert_eq!(f.ask(&mut c, false, &[(TWO, ask)]), "succeeded");
+    assert_eq!(geometry(&f, ONE), Some(((800, 0), (1024, 640), 1.25)));
     f.render();
     let shot = f.state.backend.headless().unwrap().snapshot(TWO).unwrap();
     assert_eq!((shot.width, shot.height), (800, 600));
@@ -316,7 +319,7 @@ fn changes_are_applied_together_and_windows_follow() {
     let at = f.frame_location(&w);
     assert_eq!(f.ask(&mut c, false, &[(TWO, off())]), "succeeded");
     assert_eq!(geometry(&f, TWO), None);
-    assert!(f.frame_location(&w).unwrap().x >= 1280);
+    assert!(f.frame_location(&w).unwrap().x >= 800);
     let on = set(|a| (a.enabled, a.position) = (Some(true), Some((0, 0))));
     assert_eq!(f.ask(&mut c, false, &[(TWO, on)]), "succeeded");
     assert_eq!(c.head(TWO).mode(), Some((800, 600, 60_000)));
@@ -328,7 +331,7 @@ fn changes_are_applied_together_and_windows_follow() {
     two.unwrap().log.clear();
     let on = set(|a| a.enabled = Some(true));
     assert_eq!(f.ask(&mut c, false, &[(TWO, on)]), "succeeded");
-    assert_eq!(c.head(TWO).position, Some((1280 + 1024, 0)));
+    assert_eq!(c.head(TWO).position, Some((800 + 1024, 0)));
     let all = [
         "enabled",
         "current_mode",

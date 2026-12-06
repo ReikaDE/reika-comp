@@ -26,12 +26,14 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use smithay::{
     output::Output,
-    utils::{Logical, Point},
+    utils::{Logical, Point, Rectangle, Size},
 };
 
 use crate::{
     backend::{Backend, headless, kms, modes::ModeInfo, winit},
-    outputs::{Monitor, OutputRule, Resolved, SCALES, Vrr, layout, matching, resolve, round_scale},
+    outputs::{
+        Monitor, OutputRule, Resolved, SCALES, Vrr, layout, logical_size, matching, resolve, round_scale,
+    },
     state::Reika,
 };
 
@@ -267,6 +269,47 @@ fn identify(monitors: &[Monitor]) -> Vec<MonitorId> {
     monitors.iter().map(id).collect()
 }
 
+/// A monitor in a layout change, for [`keep_distances`].
+#[derive(Debug, Clone, Copy)]
+struct Place {
+    /// Where it is now, if it is on.
+    old: Option<Rectangle<i32, Logical>>,
+    /// Its size after the change, if it stays on.
+    size: Option<Size<i32, Logical>>,
+    /// It may be moved: the change keeps it where it is, and the settings
+    /// do not place it.
+    movable: bool,
+}
+
+/// How far to move each monitor so that the monitors right of and below a
+/// monitor that changes size keep their distance to it, as they do in
+/// KDE. Programs such as `wlr-randr` send every monitor's position with a
+/// new scale, so a monitor at 150 % would otherwise leave a gap that the
+/// pointer cannot cross, or overlap its neighbor at 100 %.
+fn keep_distances(places: &[Place]) -> Vec<Point<i32, Logical>> {
+    let mut shifts = vec![Point::default(); places.len()];
+    for (i, place) in places.iter().enumerate() {
+        let (Some(old), Some(size)) = (place.old, place.size) else {
+            continue;
+        };
+        let (dw, dh) = (size.w - old.size.w, size.h - old.size.h);
+        let right = old.loc.x + old.size.w;
+        let bottom = old.loc.y + old.size.h;
+        for (j, other) in places.iter().enumerate() {
+            let Some(o) = other.old.filter(|_| j != i && other.movable) else {
+                continue;
+            };
+            if o.loc.x >= right {
+                shifts[j].x += dw;
+            }
+            if o.loc.y >= bottom {
+                shifts[j].y += dh;
+            }
+        }
+    }
+    shifts
+}
+
 fn same_mode(a: &ModeInfo, b: &ModeInfo) -> bool {
     (a.width, a.height, a.refresh) == (b.width, b.height, b.refresh)
 }
@@ -395,6 +438,7 @@ impl Reika {
         let mut layout_now = SavedLayout { monitors: Vec::new() };
         // What each is to have, to compare with what it would get.
         let mut wanted = Vec::new();
+        let mut places = Vec::new();
         for ((monitor, id), current) in monitors.iter().zip(&ids).zip(&displays.resolved) {
             let name = &monitor.connector;
             let head = heads.iter().find(|h| h.monitor.connector == *name);
@@ -465,6 +509,16 @@ impl Reika {
                 }
             }
 
+            let old_place = match (head.position, head.mode, head.scale) {
+                (Some(p), Some(m), Some(s)) => Some(Rectangle::new(p, logical_size(&m, s))),
+                _ => None,
+            };
+            places.push(Place {
+                old: old_place,
+                size: mode.filter(|_| change.enabled).map(|m| logical_size(&m, scale)),
+                movable: change.enabled && fixed[3].is_none() && position == head.position,
+            });
+
             let old = old.and_then(|l| l.monitors.iter().find(|m| m.id == *id));
             let position = position.filter(|_| change.enabled);
             let saved = SavedMonitor {
@@ -495,6 +549,18 @@ impl Reika {
         }
         if !wanted.iter().any(|w| w.0) {
             return Err("no output would be left on".into());
+        }
+        let shifts = keep_distances(&places);
+        for (i, shift) in shifts.into_iter().enumerate() {
+            let Some(p) = wanted[i].3.filter(|_| shift != Point::default()) else {
+                continue;
+            };
+            let p = p + shift;
+            if !valid_position(p) {
+                return Err(format!("{}: there is no room for it", monitors[i].connector));
+            }
+            wanted[i].3 = Some(p);
+            layout_now.monitors[i].position = Some([p.x, p.y]);
         }
 
         // Outputs without a place get one now, and keep it.
@@ -578,6 +644,51 @@ mod tests {
         ]);
         let connectors: Vec<_> = ids.iter().map(|id| id.connector.as_deref()).collect();
         assert_eq!(connectors, [Some("DP-1"), Some("DP-2"), None, Some("DP-4")]);
+    }
+
+    fn place(x: i32, y: i32, w: i32, h: i32, size: Option<(i32, i32)>) -> Place {
+        Place {
+            old: Some(Rectangle::new((x, y).into(), (w, h).into())),
+            size: size.map(Size::from),
+            movable: true,
+        }
+    }
+
+    #[test]
+    fn monitors_right_of_a_new_scale_keep_their_distance() {
+        // DP-1 at 150 %, as wlr-randr asks: DP-2 follows its right edge.
+        let places = [
+            place(0, 0, 2560, 1440, Some((1707, 960))),
+            place(2560, 0, 2560, 1440, Some((2560, 1440))),
+        ];
+        assert_eq!(keep_distances(&places), [(0, 0).into(), (-853, 0).into()]);
+        // And back to 100 %: no overlap.
+        let places = [
+            place(0, 0, 1707, 960, Some((2560, 1440))),
+            place(1707, 0, 2560, 1440, Some((2560, 1440))),
+        ];
+        assert_eq!(keep_distances(&places), [(0, 0).into(), (853, 0).into()]);
+    }
+
+    #[test]
+    fn only_monitors_beyond_the_edge_and_left_in_place_move() {
+        let mut places = [
+            place(1920, 0, 1920, 1080, Some((1280, 720))),
+            place(0, 0, 1920, 1080, Some((1920, 1080))),
+            place(1920, 1080, 1920, 1080, Some((1920, 1080))),
+            place(3840, 0, 1920, 1080, Some((1920, 1080))),
+        ];
+        let shifts = keep_distances(&places);
+        assert_eq!(
+            shifts,
+            [(0, 0).into(), (0, 0).into(), (0, -360).into(), (-640, 0).into()]
+        );
+        // A monitor the program moves itself stays where it asks.
+        places[3].movable = false;
+        assert_eq!(keep_distances(&places)[3], (0, 0).into());
+        // A monitor that goes off moves nothing.
+        places[0].size = None;
+        assert!(keep_distances(&places).iter().all(|s| *s == (0, 0).into()));
     }
 
     #[test]

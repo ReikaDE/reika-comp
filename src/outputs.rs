@@ -224,19 +224,23 @@ pub fn find_mode(modes: &[ModeInfo], text: &str) -> Result<usize, String> {
         .ok_or_else(|| format!("the monitor has no {w}x{h} mode"))
 }
 
+/// The size of a mode at a scale, in the layout: rounded up, as smithay's
+/// `Space` does, so that neighbors touch without overlapping.
+pub fn logical_size(mode: &ModeInfo, scale: f64) -> Size<i32, Logical> {
+    (
+        (f64::from(mode.width) / scale).ceil() as i32,
+        (f64::from(mode.height) / scale).ceil() as i32,
+    )
+        .into()
+}
+
 /// Positions for the enabled monitors: explicit ones where they are asked
 /// to be, the rest left to right after them in connector order.
 pub fn layout(monitors: &[Monitor], resolved: &[Resolved]) -> Vec<Option<Point<i32, Logical>>> {
     let size = |i: usize| -> Size<i32, Logical> {
         let r = &resolved[i];
-        let (w, h) = r.mode.map_or((0, 0), |m| {
-            (monitors[i].modes[m].width, monitors[i].modes[m].height)
-        });
-        (
-            (f64::from(w) / r.scale).round() as i32,
-            (f64::from(h) / r.scale).round() as i32,
-        )
-            .into()
+        r.mode
+            .map_or_else(Size::default, |m| logical_size(&monitors[i].modes[m], r.scale))
     };
     let mut out: Vec<Option<Point<i32, Logical>>> = vec![None; monitors.len()];
     let mut right = 0;
