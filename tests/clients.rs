@@ -15,7 +15,8 @@ use smithay::{
 };
 use wayland_client::Proxy;
 use wayland_protocols::{
-    wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::Shape, xdg::shell::client::xdg_toplevel::State,
+    wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::Shape,
+    xdg::shell::client::{xdg_positioner, xdg_toplevel::State},
 };
 use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_shell_v1::Layer,
@@ -279,6 +280,48 @@ fn popups_of_layer_popups_stay_on_the_output() {
     let bottom = 1036 + menu_y + y + h;
     assert!(bottom <= 1080, "the submenu ends at {bottom}, below the screen");
     drop(submenu);
+}
+
+/// A popup that grows (a "Loading…" menu filled in place) asks to be placed
+/// again: the compositor answers with `repositioned` and a configure at the
+/// new place, still on the output.
+#[test]
+fn popups_that_grow_are_placed_again() {
+    let mut f = Fixture::new(&["1920x1080"]);
+    let mut c = f.client();
+    let panel = c.layer(
+        Layer::Top,
+        Anchor::Bottom | Anchor::Left | Anchor::Right,
+        (0, 44),
+        44,
+        KeyboardInteractivity::None,
+    );
+    f.roundtrip(&mut c);
+    c.draw_layer(&panel, GRAY);
+    f.roundtrip(&mut c);
+    let mut menu = c.layer_popup(&panel, (10, 0), (200, 60), true);
+    f.roundtrip(&mut c);
+    let (_, y, _, h) = c.state.popup_geometry.expect("menu configure");
+    assert_eq!((y, h), (-60, 60));
+    c.draw_popup(&menu, GRAY);
+    f.roundtrip(&mut c);
+
+    let positioner = c.state.wm_base().create_positioner(&c.qh, ());
+    positioner.set_size(200, 400);
+    positioner.set_anchor_rect(10, 0, 1, 1);
+    positioner.set_anchor(xdg_positioner::Anchor::BottomLeft);
+    positioner.set_gravity(xdg_positioner::Gravity::BottomRight);
+    positioner.set_constraint_adjustment(xdg_positioner::ConstraintAdjustment::FlipY);
+    positioner.set_reactive();
+    menu.popup.reposition(&positioner, 7);
+    positioner.destroy();
+    f.roundtrip(&mut c);
+    assert_eq!(c.state.repositioned, [7]);
+    let (_, y, _, h) = c.state.popup_geometry.expect("configure after reposition");
+    assert_eq!((y, h), (-400, 400), "grown upward, above the panel");
+    menu.size = (200, 400);
+    c.draw_popup(&menu, GRAY);
+    f.roundtrip(&mut c);
 }
 
 /// Writes an XCursor file with one solid image.

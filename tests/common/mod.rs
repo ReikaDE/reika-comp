@@ -579,6 +579,8 @@ pub struct ClientState {
     pub popups_done: Vec<u32>,
     /// Last popup configure: x, y, width, height.
     pub popup_geometry: Option<(i32, i32, i32, i32)>,
+    /// Tokens of `xdg_popup.repositioned`, in order.
+    pub repositioned: Vec<u32>,
     /// Activation tokens received.
     pub tokens: Vec<String>,
     pub registry: Option<wl_registry::WlRegistry>,
@@ -1774,6 +1776,7 @@ impl Dispatch<xdg_popup::XdgPopup, ()> for ClientState {
             xdg_popup::Event::Configure { x, y, width, height } => {
                 state.popup_geometry = Some((x, y, width, height))
             }
+            xdg_popup::Event::Repositioned { token } => state.repositioned.push(token),
             _ => {}
         }
     }
