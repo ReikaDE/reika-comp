@@ -247,6 +247,40 @@ fn layer_popups_stay_on_the_output() {
     drop(popup);
 }
 
+/// A submenu of a panel's menu is a popup of a popup: it is kept on the
+/// output too (it used to be placed only for popups of windows).
+#[test]
+fn popups_of_layer_popups_stay_on_the_output() {
+    let mut f = Fixture::new(&["1920x1080"]);
+    let mut c = f.client();
+    let panel = c.layer(
+        Layer::Top,
+        Anchor::Bottom | Anchor::Left | Anchor::Right,
+        (0, 44),
+        44,
+        KeyboardInteractivity::None,
+    );
+    f.roundtrip(&mut c);
+    c.draw_layer(&panel, GRAY);
+    f.roundtrip(&mut c);
+    // The menu, flipped above the panel: its bottom at the panel's top.
+    let menu = c.layer_popup(&panel, (10, 0), (200, 300), true);
+    f.roundtrip(&mut c);
+    let (_, menu_y, _, _) = c.state.popup_geometry.take().expect("menu configure");
+    c.draw_popup(&menu, GRAY);
+    f.roundtrip(&mut c);
+    // A submenu from the menu's last entry, growing down past the screen's
+    // bottom (the panel's bottom is the screen's) unless slid up.
+    let submenu = c.child_popup(&menu, (200, 280), (180, 200), true);
+    f.roundtrip(&mut c);
+    let (_, y, _, h) = c.state.popup_geometry.expect("submenu configure");
+    assert_eq!(h, 200);
+    // In the menu's coordinates; on screen the menu starts at 1036 + menu_y.
+    let bottom = 1036 + menu_y + y + h;
+    assert!(bottom <= 1080, "the submenu ends at {bottom}, below the screen");
+    drop(submenu);
+}
+
 /// Writes an XCursor file with one solid image.
 fn write_xcursor(path: &std::path::Path, size: u32, argb: u32, hot: (u32, u32)) {
     write_xcursor_sizes(path, &[size], argb, hot);

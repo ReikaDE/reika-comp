@@ -902,6 +902,42 @@ impl TestClient {
         }
     }
 
+    /// A popup of a popup (a submenu): at an anchor point in its parent,
+    /// growing right and down, flipped and slid back on screen if allowed.
+    pub fn child_popup(
+        &mut self,
+        parent: &TestPopup,
+        (x, y): (i32, i32),
+        (w, h): (i32, i32),
+        fit: bool,
+    ) -> TestPopup {
+        let surface = self.state.compositor().create_surface(&self.qh, ());
+        let xdg_surface = self
+            .state
+            .wm_base()
+            .get_xdg_surface(&surface, &self.qh, usize::MAX);
+        let positioner = self.state.wm_base().create_positioner(&self.qh, ());
+        positioner.set_size(w, h);
+        positioner.set_anchor_rect(x, y, 1, 1);
+        positioner.set_anchor(xdg_positioner::Anchor::TopRight);
+        positioner.set_gravity(xdg_positioner::Gravity::BottomRight);
+        if fit {
+            positioner.set_constraint_adjustment(
+                xdg_positioner::ConstraintAdjustment::FlipX
+                    | xdg_positioner::ConstraintAdjustment::FlipY
+                    | xdg_positioner::ConstraintAdjustment::SlideY,
+            );
+        }
+        let popup = xdg_surface.get_popup(Some(&parent.xdg_surface), &positioner, &self.qh, ());
+        surface.commit();
+        TestPopup {
+            surface,
+            xdg_surface,
+            popup,
+            size: (w, h),
+        }
+    }
+
     /// Asks for an activation token, made with `serial` (or none).
     pub fn request_token(&mut self, serial: Option<u32>, surface: &wl_surface::WlSurface) {
         let activation = self.state.activation.clone().expect("activation");

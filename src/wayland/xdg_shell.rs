@@ -217,12 +217,15 @@ fn check_grab(seat: &wl_seat::WlSeat, surface: &WlSurface, serial: Serial) -> Op
 }
 
 impl Reika {
-    /// Keeps a window's popup on the output the window is on.
+    /// Keeps a popup on the output its window or layer surface is on. A
+    /// layer surface's own popups come through the layer shell first; their
+    /// popups (submenus) and repositions come here.
     fn unconstrain_popup(&self, popup: &PopupSurface) {
         let Ok(root) = find_popup_root_surface(&PopupKind::Xdg(popup.clone())) else {
             return;
         };
         let Some(window) = self.find_window(&root) else {
+            self.unconstrain_layer_popup(popup, &root);
             return;
         };
         let Some(loc) = self.space.element_location(&window) else {
