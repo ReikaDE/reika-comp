@@ -187,6 +187,7 @@ locker = "swaylock -f"
 # compositor's socket. The list keeps properly sandboxed programs out, and
 # keeps others from reading or controlling the session by default.
 [privileged]
+"/usr/lib/reika-shell/reika-shell" = ["windows"]
 "/usr/bin/waybar" = ["windows"]
 "/usr/bin/swaylock" = ["lock"]
 "/usr/bin/grim" = ["capture"]
