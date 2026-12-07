@@ -145,6 +145,14 @@ impl Reika {
                 "exclusive layer takes the keyboard"
             );
             self.set_keyboard_focus(Some(surface.clone().into()));
+        } else if state.keyboard_interactivity == KeyboardInteractivity::None
+            && self.keyboard_on(surface)
+            && !self.is_locked()
+        {
+            // A panel that held the keyboard for its menu gives it up: it
+            // goes back to the window that had it.
+            tracing::info!(namespace = layer.namespace(), "layer gives the keyboard up");
+            self.refocus();
         }
         true
     }

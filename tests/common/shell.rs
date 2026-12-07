@@ -35,7 +35,7 @@ pub struct Extras {
 
 impl TestClient {
     pub fn shell(&mut self) -> ReikaShellManagerV1 {
-        self.bind_global("reika_shell_manager_v1", 1, ())
+        self.bind_global("reika_shell_manager_v1", 2, ())
     }
 
     /// Asks for the extras of the window list's handle for `title`.

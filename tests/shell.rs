@@ -185,6 +185,35 @@ fn window_extras_come_with_the_handles_done() {
 }
 
 #[test]
+fn the_shell_moves_windows_to_other_desktops() {
+    let mut f = Fixture::new(&["1280x800"]);
+    f.state.set_desktops(3, &[]);
+    let mut c = f.client();
+    let w = window(&mut f, &mut c, "one");
+    let (mut bar, shell) = shell(&mut f);
+    let extras = bar.shell_window(&shell, "one");
+    f.state.after_round();
+    f.roundtrip(&mut bar);
+    assert_eq!(bar.extras("one").desktop, Some(1));
+
+    extras.move_to_desktop(3);
+    f.roundtrip(&mut bar);
+    f.state.after_round();
+    f.roundtrip(&mut bar);
+    assert_eq!(f.state.window_desk(&f.window(&w)), 2);
+    assert_eq!(bar.extras("one").desktop, Some(3));
+
+    // Numbers with no desktop change nothing.
+    for number in [0, 4] {
+        extras.move_to_desktop(number);
+        f.roundtrip(&mut bar);
+        f.state.after_round();
+        f.roundtrip(&mut bar);
+        assert_eq!(bar.extras("one").desktop, Some(3));
+    }
+}
+
+#[test]
 fn windows_move_to_the_other_screen_and_back() {
     let mut f = Fixture::new(&["1280x800", "1920x1080"]);
     let mut c = f.client();

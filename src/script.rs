@@ -13,8 +13,11 @@
 //! down / up                left button
 //! click X Y                move, press, release
 //! double-click X Y
+//! right-click X Y          move, press and release the right button
+//! middle-click X Y         the same with the middle button
 //! key NAME down|up|tap     alt, ctrl, shift, super, tab, f4, esc, return, or an evdev code
 //! focus N                  focus the Nth mapped window (0 = bottom)
+//! attention N              mark window N as asking for attention
 //! title N                  move to the title bar of window N (20 px in)
 //! button N NAME            click minimize, maximize, or close of window N
 //! corner N                 move to the bottom-right resize handle of window N
@@ -42,6 +45,9 @@ use smithay::{
 
 use crate::{input::BTN_LEFT, state::Reika};
 
+const BTN_RIGHT: u32 = 0x111;
+const BTN_MIDDLE: u32 = 0x112;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     Wait(u64),
@@ -52,8 +58,13 @@ pub enum Command {
     Up,
     Click(f64, f64),
     DoubleClick(f64, f64),
+    /// A click of another button: its evdev code.
+    OtherClick(f64, f64, u32),
     Key(u32, KeyAction),
     Focus(usize),
+    /// Marks a window as asking for attention, as a program that is not
+    /// allowed to take the focus does.
+    Attention(usize),
     Title(usize),
     Button(usize, crate::shell::FramePart),
     Corner(usize),
@@ -114,6 +125,8 @@ pub fn parse(text: &str) -> Result<Vec<Command>, String> {
             "up" => Command::Up,
             "click" => Command::Click(num(1)?, num(2)?),
             "double-click" => Command::DoubleClick(num(1)?, num(2)?),
+            "right-click" => Command::OtherClick(num(1)?, num(2)?, BTN_RIGHT),
+            "middle-click" => Command::OtherClick(num(1)?, num(2)?, BTN_MIDDLE),
             "key" => {
                 let code = words.get(1).and_then(|w| key_code(w)).ok_or_else(bad)?;
                 let action = match words.get(2).copied() {
@@ -125,6 +138,7 @@ pub fn parse(text: &str) -> Result<Vec<Command>, String> {
                 Command::Key(code, action)
             }
             "focus" => Command::Focus(num(1)? as usize),
+            "attention" => Command::Attention(num(1)? as usize),
             "title" => Command::Title(num(1)? as usize),
             "button" => {
                 use crate::shell::FramePart;
@@ -227,6 +241,11 @@ impl Reika {
                 self.pointer_button(BTN_LEFT, ButtonState::Pressed, now());
                 self.pointer_button(BTN_LEFT, ButtonState::Released, now());
             }
+            Command::OtherClick(x, y, button) => {
+                self.pointer_motion_to((x, y).into(), now());
+                self.pointer_button(button, ButtonState::Pressed, now());
+                self.pointer_button(button, ButtonState::Released, now());
+            }
             Command::DoubleClick(x, y) => {
                 self.pointer_motion_to((x, y).into(), now());
                 for _ in 0..2 {
@@ -247,6 +266,11 @@ impl Reika {
                 let window = self.space.elements().nth(n).cloned();
                 if let Some(window) = window {
                     self.activate(&window);
+                }
+            }
+            Command::Attention(n) => {
+                if let Some(window) = self.space.elements().nth(n) {
+                    window.data().urgent = true;
                 }
             }
             Command::Title(n) => {
@@ -407,6 +431,14 @@ mod tests {
                 Command::Quit,
             ]
         );
+        assert_eq!(
+            parse("right-click 1 2\nmiddle-click 3 4\n").unwrap(),
+            vec![
+                Command::OtherClick(1.0, 2.0, BTN_RIGHT),
+                Command::OtherClick(3.0, 4.0, BTN_MIDDLE)
+            ]
+        );
+        assert_eq!(parse("attention 1\n").unwrap(), vec![Command::Attention(1)]);
         assert!(parse("click 1").is_err());
         assert!(parse("key alt sideways").is_err());
         assert!(parse("dance").is_err());

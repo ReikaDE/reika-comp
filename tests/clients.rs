@@ -194,6 +194,48 @@ fn exclusive_layers_hold_the_keyboard() {
     assert!(c.last_configure(&w).has(State::Activated));
 }
 
+/// A panel holds the keyboard while its menu is open, then gives it up:
+/// the window that had it gets it back, or the one clicked meanwhile.
+#[test]
+fn layers_that_give_the_keyboard_up_give_it_back() {
+    let mut f = Fixture::new(&["1920x1080"]);
+    let mut c = f.client();
+    let one = window(&mut f, &mut c, (400, 300));
+    let two = window(&mut f, &mut c, (400, 300));
+    let panel = c.layer(
+        Layer::Top,
+        Anchor::Bottom | Anchor::Left | Anchor::Right,
+        (0, 44),
+        44,
+        KeyboardInteractivity::None,
+    );
+    f.roundtrip(&mut c);
+    c.draw_layer(&panel, GRAY);
+    f.roundtrip(&mut c);
+    assert_eq!(c.state.keyboard_focus, id(&two.surface));
+
+    let hold = |c: &mut TestClient, f: &mut Fixture, on: KeyboardInteractivity| {
+        panel.layer_surface.set_keyboard_interactivity(on);
+        panel.surface.commit();
+        f.roundtrip(c);
+    };
+    hold(&mut c, &mut f, KeyboardInteractivity::Exclusive);
+    assert_eq!(c.state.keyboard_focus, id(&panel.surface));
+    hold(&mut c, &mut f, KeyboardInteractivity::None);
+    assert_eq!(c.state.keyboard_focus, id(&two.surface));
+    assert!(c.last_configure(&two).has(State::Activated));
+
+    // A click on the other window while the panel holds it: that one.
+    hold(&mut c, &mut f, KeyboardInteractivity::Exclusive);
+    let loc = f.frame_location(&one).unwrap();
+    f.click(loc.x as f64 + 5.0, loc.y as f64 + 100.0);
+    f.roundtrip(&mut c);
+    assert_eq!(c.state.keyboard_focus, id(&panel.surface));
+    hold(&mut c, &mut f, KeyboardInteractivity::None);
+    assert_eq!(c.state.keyboard_focus, id(&one.surface));
+    assert!(c.last_configure(&one).has(State::Activated));
+}
+
 /// S9: layer popups close on a press outside them, and when another client
 /// gets the keyboard (Avalonia menus never grab).
 #[test]

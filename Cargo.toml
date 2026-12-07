@@ -13,7 +13,7 @@ repository = "https://github.com/ReikaDE/reika-comp"
 smithay = { git = "https://github.com/ReikaDE/smithay", rev = "f30a9c5c41cedf67118f79a956d7a646adaf9459", default-features = false }
 smithay-drm-extras = { git = "https://github.com/ReikaDE/smithay", rev = "f30a9c5c41cedf67118f79a956d7a646adaf9459" }
 # Reika's private protocols, at PROTOCOLS_REV in reika-epoch/pins.env.
-reika-protocols = { git = "https://github.com/ReikaDE/reika-protocols", rev = "439b55365dd5f1a6a442cf56131370283bc18a1d" }
+reika-protocols = { git = "https://github.com/ReikaDE/reika-protocols", rev = "5591bedba60ca4724a80172f04ec6560f7a0a482" }
 
 [package]
 name = "reika-comp"

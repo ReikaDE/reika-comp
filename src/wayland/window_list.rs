@@ -237,6 +237,16 @@ impl Reika {
         }
     }
 
+    /// The window a `reika_shell_window_v1` stands for, while it is listed.
+    pub fn window_of_extras(&self, resource: &ReikaShellWindowV1) -> Option<ReikaWindow> {
+        let managers = &self.window_lists.managers;
+        let sent = managers
+            .iter()
+            .flat_map(|m| &m.windows)
+            .find(|s| s.extras.iter().any(|e| e.resource == *resource))?;
+        self.listed_window(sent.id)
+    }
+
     /// The window a dialog belongs to.
     fn listed_parent(&self, listed: &Listed) -> Option<u64> {
         let parent = self.parent_of(&listed.window)?;

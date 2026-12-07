@@ -1379,7 +1379,7 @@ dependencies = [
 [[package]]
 name = "reika-protocols"
 version = "0.1.0"
-source = "git+https://github.com/ReikaDE/reika-protocols?rev=439b55365dd5f1a6a442cf56131370283bc18a1d#439b55365dd5f1a6a442cf56131370283bc18a1d"
+source = "git+https://github.com/ReikaDE/reika-protocols?rev=5591bedba60ca4724a80172f04ec6560f7a0a482#5591bedba60ca4724a80172f04ec6560f7a0a482"
 dependencies = [
  "bitflags 2.13.2",
  "wayland-backend",

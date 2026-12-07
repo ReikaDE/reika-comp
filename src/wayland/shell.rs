@@ -5,7 +5,8 @@
 //! the compositor. The launcher request (the `launcher` action), the
 //! primary screen, and per window what the window lists leave out
 //! (attention, desktop, icon), on top of the `wlr-foreign-toplevel` handles
-//! (`window_list.rs` sends those with each handle's `done`).
+//! (`window_list.rs` sends those with each handle's `done`). Version 2:
+//! the shell moves windows to another desktop (a task button's menu).
 //!
 //! Only clients with the `windows` privilege see it, as the window lists.
 
@@ -38,7 +39,7 @@ pub struct WindowData;
 
 impl ShellState {
     pub fn new(dh: &DisplayHandle) -> ShellState {
-        dh.create_global::<Reika, ReikaShellManagerV1, _>(1, ShellGlobal);
+        dh.create_global::<Reika, ReikaShellManagerV1, _>(2, ShellGlobal);
         ShellState::default()
     }
 }
@@ -168,14 +169,29 @@ impl Dispatch2<ReikaShellManagerV1, Reika> for ManagerData {
 impl Dispatch2<ReikaShellWindowV1, Reika> for WindowData {
     fn request(
         &self,
-        _state: &mut Reika,
+        state: &mut Reika,
         _client: &Client,
-        _resource: &ReikaShellWindowV1,
-        _request: reika_shell_window_v1::Request,
+        resource: &ReikaShellWindowV1,
+        request: reika_shell_window_v1::Request,
         _dh: &DisplayHandle,
         _data_init: &mut DataInit<'_, Reika>,
     ) {
-        // Only destroy, which needs nothing: the window list drops dead
-        // objects on its next round.
+        // Destroy needs nothing: the window list drops dead objects on its
+        // next round.
+        if let reika_shell_window_v1::Request::MoveToDesktop { number } = request {
+            let Some(window) = state.window_of_extras(resource) else {
+                return;
+            };
+            // Numbers count from 1; one with no desktop is ignored.
+            let Some(index) = (number as usize)
+                .checked_sub(1)
+                .filter(|&i| i < state.desk_count())
+            else {
+                tracing::debug!(number, "move to desktop: no such desktop");
+                return;
+            };
+            tracing::info!(desktop = number, "window moved to a desktop by the shell");
+            state.move_to_desktop(&window, index);
+        }
     }
 }

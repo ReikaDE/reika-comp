@@ -122,6 +122,11 @@ impl Reika {
         }
     }
 
+    /// How many desktops there are.
+    pub fn desk_count(&self) -> usize {
+        self.desks.len()
+    }
+
     /// The index of a desktop by its ID.
     pub fn desk_index(&self, id: u32) -> Option<usize> {
         self.desks.iter().position(|d| d.id == id)
