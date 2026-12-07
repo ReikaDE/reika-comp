@@ -417,13 +417,13 @@ fn a_user_layer_adds_and_removes_single_programs() {
     let loaded = Settings::load(&layers).unwrap();
     assert_eq!(loaded.warnings, [] as [String; 0]);
     let mut expected = Settings::builtin().privileged;
-    assert_eq!(expected.len(), 7);
+    assert_eq!(expected.len(), 8);
     expected.extend(programs(&[
         (Path::new("/opt/bar"), r#"["windows", "outputs"]"#),
         (Path::new("/usr/bin/grim"), "[]"),
     ]));
     assert_eq!(loaded.value.privileged, expected);
-    assert_eq!(expected.len(), 8, "grim's entry was replaced");
+    assert_eq!(expected.len(), 9, "grim's entry was replaced");
 }
 
 #[test]
