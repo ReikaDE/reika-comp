@@ -260,31 +260,36 @@ fn a_security_context_outlives_running_out_of_descriptors() {
     drop((second, waiting));
 }
 
-/// A shortage hides what is wrong with a listener, but only for a while.
+/// A socket that does not listen is refused when the context is made: the
+/// creator gets a protocol error, and the compositor keeps nothing of it.
+/// (Before Smithay checked this, such a socket failed only later, which a
+/// shortage of descriptors could hide for a while.)
 #[test]
-fn an_invalid_security_context_is_removed_after_a_shortage() {
-    if !in_child(
-        "an_invalid_security_context_is_removed_after_a_shortage",
-        256,
-        256,
-    ) {
-        return;
-    }
+fn a_security_context_that_does_not_listen_is_refused() {
     let mut f = Fixture::new(&["640x480"]);
     let mut creator = f.client();
-    // Not a listening socket, and readable once its peer is gone.
-    let (socket, peer) = UnixStream::pair().unwrap();
+    let (socket, _peer) = UnixStream::pair().unwrap();
     let (theirs, mut close) = io::pipe().unwrap();
-    create_context(&mut f, &mut creator, &socket, &theirs);
+    let manager: WpSecurityContextManagerV1 = creator.bind_global("wp_security_context_manager_v1", 1, ());
+    let context = manager.create_listener(socket.as_fd(), theirs.as_fd(), &creator.qh, ());
+    context.commit();
+    creator.conn.flush().unwrap();
     drop((socket, theirs));
-
-    drop(peer);
-    let files = exhaust();
-    run_for(&mut f, Duration::from_secs(1));
-    drop(files);
-    run_for(&mut f, Duration::from_secs(1));
+    for _ in 0..20 {
+        f.dispatch();
+        if let Some(guard) = creator.queue.prepare_read() {
+            let _ = guard.read();
+        }
+    }
+    let error = creator.conn.protocol_error().expect("a protocol error");
+    assert_eq!(error.object_interface, "wp_security_context_manager_v1");
+    assert_eq!(error.code, 1, "invalid_listen_fd");
     let error = close.write(&[0]).expect_err("the compositor closed its end");
     assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+
+    // Others are still served.
+    let mut other = f.client();
+    f.roundtrip(&mut other);
 }
 
 #[test]

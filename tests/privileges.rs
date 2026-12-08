@@ -216,29 +216,42 @@ fn closing_the_context_stops_new_connections_only() {
 }
 
 /// An error from an event source ends the event loop, and with it the
-/// session, so `dispatch` would panic here.
+/// session, so `dispatch` would panic here. Smithay refuses most bad
+/// descriptors with a protocol error, which ends only that client, so each
+/// case has its own.
 #[test]
 fn a_bad_listener_does_not_stop_the_compositor() {
     let mut f = Fixture::new(&["1280x800"]);
-    let mut c = f.client();
     let (close, _keep) = io::pipe().unwrap();
+    let bad = |f: &mut Fixture, listen: &dyn AsFd, close: &dyn AsFd| {
+        let mut c = f.client();
+        create_context(&mut c, listen, close);
+        c.conn.flush().unwrap();
+        for _ in 0..10 {
+            f.dispatch();
+            if let Some(guard) = c.queue.prepare_read() {
+                let _ = guard.read();
+            }
+        }
+    };
 
     // Readable, but not a listening socket.
     let (socket, peer) = UnixStream::pair().unwrap();
-    create_context(&mut c, &socket, &close);
     drop(peer);
-    f.roundtrip(&mut c);
+    bad(&mut f, &socket, &close);
 
     // Not a socket at all, and not something that can be polled.
     let (pipe, writer) = io::pipe().unwrap();
-    create_context(&mut c, &pipe, &close);
     drop(writer);
-    create_context(&mut c, tempfile::tempfile().unwrap(), &close);
+    bad(&mut f, &pipe, &close);
+    bad(&mut f, &tempfile::tempfile().unwrap(), &close);
 
     // A good listener, with a close descriptor that cannot be polled.
     let dir = tempfile::tempdir().unwrap();
     let listener = UnixListener::bind(dir.path().join("socket")).unwrap();
-    create_context(&mut c, &listener, tempfile::tempfile().unwrap());
+    bad(&mut f, &listener, &tempfile::tempfile().unwrap());
+
+    let mut c = f.client();
     for _ in 0..5 {
         f.roundtrip(&mut c);
     }
