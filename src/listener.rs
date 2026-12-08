@@ -7,6 +7,11 @@
 //! session, so errors stop here. Accepting fails without a free file
 //! descriptor, while the connection stays in the queue and the socket stays
 //! readable: carrying on at once would spin.
+//!
+//! A listening socket that was shut down stays readable too, with nothing to
+//! accept, ever: on Linux it polls as `POLLIN|POLLHUP`, and `accept` returns
+//! `EAGAIN`. The event loop reports no hang-up, so a few such wake-ups in a
+//! row count as an error.
 
 use std::{
     convert::Infallible,
@@ -25,6 +30,16 @@ const PAUSE: Duration = Duration::from_millis(500);
 
 /// The shortest time between two warnings about the same socket.
 const WARN_INTERVAL: Duration = Duration::from_secs(60);
+
+/// Wake-ups in a row that accept nothing before the socket counts as dead.
+/// A connection waits in the queue until it is accepted, even one closed by
+/// its client, so a working socket wakes empty at most by chance.
+const IDLE_LIMIT: u32 = 3;
+
+/// For a socket that wakes the event loop but has nothing to accept.
+fn dead() -> io::Error {
+    io::Error::other("the socket was shut down")
+}
 
 /// Whether accepting may work later: the process, the system or the kernel
 /// has run out of something. Other errors are about the socket itself.
@@ -45,6 +60,8 @@ pub struct Listener<S> {
     keep: fn(&io::Error) -> bool,
     /// The last attempt failed.
     failed: bool,
+    /// Wake-ups in a row that accepted nothing.
+    idle: u32,
     paused: bool,
     /// Registered in place of `source` during a pause.
     timer: Option<Timer>,
@@ -60,6 +77,7 @@ impl<S> Listener<S> {
             name,
             keep,
             failed: false,
+            idle: 0,
             paused: false,
             timer: None,
             warned: None,
@@ -119,6 +137,21 @@ where
             accepted = true;
             callback(stream, data);
         });
+        let result = match result {
+            Ok(PostAction::Continue) if !accepted && readiness.readable => {
+                self.idle += 1;
+                if self.idle < IDLE_LIMIT {
+                    Ok(PostAction::Continue)
+                } else {
+                    self.idle = 0;
+                    Err(dead())
+                }
+            }
+            other => {
+                self.idle = 0;
+                other
+            }
+        };
         match result {
             Ok(action) => {
                 self.failed = false;

@@ -12,7 +12,7 @@ use std::{
     fs,
     io::{self, Write},
     os::{
-        fd::AsFd,
+        fd::{AsFd, AsRawFd},
         unix::{
             fs::PermissionsExt,
             net::{UnixListener, UnixStream},
@@ -258,6 +258,32 @@ fn a_security_context_outlives_running_out_of_descriptors() {
     let error = UnixStream::connect(&path).expect_err("the listener is closed");
     assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused);
     drop((second, waiting));
+}
+
+/// A listening socket that is shut down after the context was made stays
+/// readable, but has nothing to accept, ever. The context is removed rather
+/// than woken again and again.
+#[test]
+fn a_security_context_whose_socket_was_shut_down_is_removed() {
+    let mut f = Fixture::new(&["640x480"]);
+    let mut creator = f.client();
+    let dir = tempfile::tempdir().unwrap();
+    let listener = UnixListener::bind(dir.path().join("socket")).unwrap();
+    let (theirs, mut close) = io::pipe().unwrap();
+    create_context(&mut f, &mut creator, &listener, &theirs);
+    // Safety: the descriptor is open, and owned by `listener`.
+    let shut = unsafe { libc::shutdown(listener.as_raw_fd(), libc::SHUT_RDWR) };
+    assert_eq!(shut, 0, "{}", io::Error::last_os_error());
+    drop((listener, theirs));
+
+    let rounds = run_for(&mut f, Duration::from_secs(1));
+    assert!(rounds < 50, "spinning: {rounds} rounds in 1 s");
+    let error = close.write(&[0]).expect_err("the compositor closed its end");
+    assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+
+    // Others are still served.
+    let mut other = f.client();
+    f.roundtrip(&mut other);
 }
 
 /// A socket that does not listen is refused when the context is made: the
