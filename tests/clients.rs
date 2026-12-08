@@ -8,7 +8,10 @@ mod common;
 use std::sync::atomic::Ordering;
 
 use common::*;
-use reika_comp::{Options, shell::Hit};
+use reika_comp::{
+    Options,
+    shell::{Hit, ReikaWindow},
+};
 use smithay::{
     backend::input::{ButtonState, InputTime},
     input::pointer::{CursorIcon, CursorImageStatus},
@@ -34,6 +37,27 @@ fn window(f: &mut Fixture, c: &mut TestClient, size: (i32, i32)) -> TestWindow {
     c.ack_and_draw(&w, Some(size), BLUE);
     f.roundtrip(c);
     w
+}
+
+/// A window with a title, to find it by: `Fixture::window` matches surfaces
+/// by protocol ID alone, which two clients share.
+fn titled(f: &mut Fixture, c: &mut TestClient, title: &str) -> TestWindow {
+    let w = c.toplevel(true);
+    w.toplevel.set_title(title.into());
+    f.roundtrip(c);
+    c.ack_and_draw(&w, Some((400, 300)), BLUE);
+    f.roundtrip(c);
+    c.ack_and_draw(&w, Some((400, 300)), BLUE);
+    f.roundtrip(c);
+    w
+}
+
+fn by_title(f: &Fixture, title: &str) -> ReikaWindow {
+    f.state
+        .all_windows()
+        .into_iter()
+        .find(|w| w.title() == title)
+        .expect("a window")
 }
 
 fn top_panel(f: &mut Fixture, c: &mut TestClient, keyboard: KeyboardInteractivity) -> TestLayer {
@@ -556,7 +580,7 @@ fn activation_needs_a_recent_user_serial() {
     let mut f = Fixture::new(&["1920x1080"]);
     let mut launcher = f.client();
     let mut app = f.client();
-    let target = window(&mut f, &mut app, (400, 300));
+    let target = titled(&mut f, &mut app, "target");
     let front = window(&mut f, &mut launcher, (400, 300));
     let target_window = f.window(&target);
     f.state.space.map_element(target_window, (1200, 500), false);
@@ -577,6 +601,7 @@ fn activation_needs_a_recent_user_serial() {
         !app.last_configure(&target).has(State::Activated),
         "an invalid token grants nothing"
     );
+    assert!(by_title(&f, "target").data().urgent, "but it marks the window");
 
     // With the serial of the user's click on the launcher: granted.
     let loc = f.frame_location(&front).unwrap();
@@ -592,6 +617,48 @@ fn activation_needs_a_recent_user_serial() {
         .activate(token, &target.surface);
     f.roundtrip(&mut app);
     assert!(app.last_configure(&target).has(State::Activated));
+    assert!(!by_title(&f, "target").data().urgent);
     f.roundtrip(&mut launcher);
     assert!(!launcher.last_configure(&front).has(State::Activated));
+}
+
+/// A terminal's bell: an unfocused window asks for attention for itself,
+/// with a token made without any input serial.
+#[test]
+fn a_window_asking_for_attention_is_marked() {
+    let mut f = Fixture::new(&["1920x1080"]);
+    let mut term = f.client();
+    let mut other = f.client();
+    let bell = titled(&mut f, &mut term, "bell");
+    let _front = titled(&mut f, &mut other, "front");
+    f.state
+        .space
+        .map_element(by_title(&f, "bell"), (1200, 500), false);
+    f.roundtrip(&mut term);
+    assert!(!term.last_configure(&bell).has(State::Activated));
+
+    let activate = |term: &mut TestClient, f: &mut Fixture| {
+        term.request_token(None, &bell.surface);
+        f.roundtrip(term);
+        let token = term.state.tokens.pop().expect("a token, even without a serial");
+        term.state
+            .activation
+            .clone()
+            .unwrap()
+            .activate(token, &bell.surface);
+        f.roundtrip(term);
+    };
+    activate(&mut term, &mut f);
+    assert!(by_title(&f, "bell").data().urgent);
+    assert!(!term.last_configure(&bell).has(State::Activated));
+
+    // Focusing it ends the request.
+    f.click(1250.0, 600.0);
+    f.roundtrip(&mut term);
+    assert!(term.last_configure(&bell).has(State::Activated));
+    assert!(!by_title(&f, "bell").data().urgent);
+
+    // The focused window asking again is not marked.
+    activate(&mut term, &mut f);
+    assert!(!by_title(&f, "bell").data().urgent);
 }
