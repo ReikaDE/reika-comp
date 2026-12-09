@@ -10,7 +10,7 @@
 //! endian), and the fields, each ending in a zero byte. Fields may hold any
 //! other byte: values of variables may not be UTF-8.
 
-pub const VERSION: u8 = 1;
+pub const VERSION: u8 = 2;
 /// The longest message.
 pub const MAX: usize = 64 * 1024;
 
@@ -18,9 +18,11 @@ const ENVIRONMENT: u8 = 1;
 const OPEN: u8 = 2;
 const GONE: u8 = 3;
 const LOGOUT: u8 = 4;
+const LOCKED: u8 = 5;
 const CLOSE_WINDOWS: u8 = 16;
 const CANCEL: u8 = 17;
 const SHOW: u8 = 18;
+const LOCK: u8 = 19;
 
 /// A variable, and its value or that it is unset.
 pub type Variable = (Vec<u8>, Option<Vec<u8>>);
@@ -40,6 +42,9 @@ pub enum Event {
     Gone { id: u32 },
     /// The user pressed the keys that log out.
     Logout,
+    /// The session is locked, after `Request::Lock` with this `id` (or a
+    /// later one): every output shows the lock, or the lock program died.
+    Locked { id: u32 },
 }
 
 /// From the session.
@@ -51,6 +56,9 @@ pub enum Request {
     Cancel { id: u32 },
     /// Show a window that is still open, once.
     Show { id: u32 },
+    /// Lock the session, as the lock keys do, unless it is locked; then
+    /// answer `Event::Locked`.
+    Lock { id: u32 },
 }
 
 fn encode(kind: u8, fields: &[Vec<u8>]) -> Result<Vec<u8>, String> {
@@ -129,6 +137,7 @@ impl Event {
             }
             Event::Gone { id } => encode(GONE, &[id.to_string().into()]),
             Event::Logout => encode(LOGOUT, &[]),
+            Event::Locked { id } => encode(LOCKED, &[id.to_string().into()]),
         }
     }
 
@@ -158,6 +167,7 @@ impl Event {
             }),
             (GONE, fields) => Ok(Event::Gone { id: only_id(fields)? }),
             (LOGOUT, []) => Ok(Event::Logout),
+            (LOCKED, fields) => Ok(Event::Locked { id: only_id(fields)? }),
             (OPEN | LOGOUT, _) => Err("the wrong number of fields".into()),
             _ => Err(format!("unknown kind {kind}")),
         }
@@ -170,6 +180,7 @@ impl Request {
             Request::CloseWindows { id } => (CLOSE_WINDOWS, id),
             Request::Cancel { id } => (CANCEL, id),
             Request::Show { id } => (SHOW, id),
+            Request::Lock { id } => (LOCK, id),
         };
         encode(kind, &[id.to_string().into()])
     }
@@ -184,6 +195,9 @@ impl Request {
                 id: only_id(&fields)?,
             }),
             SHOW => Ok(Request::Show {
+                id: only_id(&fields)?,
+            }),
+            LOCK => Ok(Request::Lock {
                 id: only_id(&fields)?,
             }),
             _ => Err(format!("unknown kind {kind}")),
@@ -211,6 +225,7 @@ mod tests {
             },
             Event::Gone { id: u32::MAX },
             Event::Logout,
+            Event::Locked { id: 4 },
         ];
         for event in events {
             assert_eq!(Event::decode(&event.encode().unwrap()), Ok(event));
@@ -219,6 +234,7 @@ mod tests {
             Request::CloseWindows { id: 1 },
             Request::Cancel { id: 2 },
             Request::Show { id: 3 },
+            Request::Lock { id: 4 },
         ] {
             assert_eq!(Request::decode(&request.encode().unwrap()), Ok(request));
         }
@@ -228,22 +244,24 @@ mod tests {
     #[test]
     fn the_format_stays_the_same() {
         let event = Event::Environment(vec![(b"A".to_vec(), Some(b"1".to_vec())), (b"B".to_vec(), None)]);
-        assert_eq!(event.encode().unwrap(), b"\x01\x01\x02\x00A=1\0B\0");
+        assert_eq!(event.encode().unwrap(), b"\x02\x01\x02\x00A=1\0B\0");
         let open = Event::Open {
             id: 12,
             locked: false,
             names: vec![b"x".to_vec()],
         };
-        assert_eq!(open.encode().unwrap(), b"\x01\x02\x03\x0012\x000\0x\0");
-        assert_eq!(Event::Gone { id: 1 }.encode().unwrap(), b"\x01\x03\x01\x001\0");
-        assert_eq!(Event::Logout.encode().unwrap(), b"\x01\x04\x00\x00");
+        assert_eq!(open.encode().unwrap(), b"\x02\x02\x03\x0012\x000\0x\0");
+        assert_eq!(Event::Gone { id: 1 }.encode().unwrap(), b"\x02\x03\x01\x001\0");
+        assert_eq!(Event::Logout.encode().unwrap(), b"\x02\x04\x00\x00");
         let close = Request::CloseWindows { id: 1 };
-        assert_eq!(close.encode().unwrap(), b"\x01\x10\x01\x001\0");
+        assert_eq!(close.encode().unwrap(), b"\x02\x10\x01\x001\0");
         assert_eq!(
             Request::Cancel { id: 1 }.encode().unwrap(),
-            b"\x01\x11\x01\x001\0"
+            b"\x02\x11\x01\x001\0"
         );
-        assert_eq!(Request::Show { id: 1 }.encode().unwrap(), b"\x01\x12\x01\x001\0");
+        assert_eq!(Request::Show { id: 1 }.encode().unwrap(), b"\x02\x12\x01\x001\0");
+        assert_eq!(Request::Lock { id: 1 }.encode().unwrap(), b"\x02\x13\x01\x001\0");
+        assert_eq!(Event::Locked { id: 1 }.encode().unwrap(), b"\x02\x05\x01\x001\0");
     }
 
     #[test]
@@ -262,17 +280,17 @@ mod tests {
         assert!(Event::decode(&other).is_err(), "another version");
         assert!(Event::decode(&vec![VERSION; MAX + 1]).is_err(), "too long");
         for bad in [
-            &b"\x01\x63\x00\x00"[..],
-            b"\x01\x03\x00\x00",
-            b"\x01\x03\x01\x00x\0",
-            b"\x01\x03\x01\x00-1\0",
-            b"\x01\x04\x01\x00x\0",
-            b"\x01\x02\x02\x001\x002\0",
-            b"\x01\x01\x01\x00=x\0",
+            &b"\x02\x63\x00\x00"[..],
+            b"\x02\x03\x00\x00",
+            b"\x02\x03\x01\x00x\0",
+            b"\x02\x03\x01\x00-1\0",
+            b"\x02\x04\x01\x00x\0",
+            b"\x02\x02\x02\x001\x002\0",
+            b"\x02\x01\x01\x00=x\0",
         ] {
             assert!(Event::decode(bad).is_err(), "{bad:?}");
         }
-        assert!(Request::decode(b"\x01\x10\x02\x001\x002\0").is_err());
+        assert!(Request::decode(b"\x02\x10\x02\x001\x002\0").is_err());
         assert!(Request::decode(&good).is_err(), "an event is no request");
         let long = Event::Environment(vec![(b"A".to_vec(), Some(vec![b'x'; MAX]))]);
         assert!(long.encode().is_err());

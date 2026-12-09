@@ -370,6 +370,42 @@ fn a_cancel_goes_on_as_before_and_the_next_logout_asks_again() {
 }
 
 #[test]
+fn a_lock_from_the_session_is_answered_once_every_output_shows_it() {
+    let mut f = Fixture::new(&["1280x720"]);
+    // Nothing is started: the test's locker stands in for it.
+    f.state.options.locker = Some(String::new());
+    let session = connected(&mut f);
+    ask(&mut f, &session, Request::Lock { id: 1 });
+    assert_eq!(session.all(), [], "no locker, so no lock");
+
+    let mut locker = f.locker();
+    let lock = locker.request_lock();
+    f.roundtrip(&mut locker);
+    settle(&mut f);
+    assert!(f.state.is_locked());
+    assert_eq!(session.all(), [], "asked for, and not shown yet");
+    let surfaces = locker.lock_surfaces(&mut f, &lock, 0xff00_ff00);
+    f.render();
+    f.roundtrip(&mut locker);
+    settle(&mut f);
+    assert_eq!(session.all(), [Event::Locked { id: 1 }]);
+
+    // Already locked: the answer comes at once, and only once.
+    ask(&mut f, &session, Request::Lock { id: 2 });
+    assert_eq!(session.all(), [Event::Locked { id: 2 }]);
+    settle(&mut f);
+    assert_eq!(session.all(), []);
+
+    // A dead locker leaves it locked, which counts.
+    drop(locker);
+    settle(&mut f);
+    assert!(f.state.lock_abandoned());
+    ask(&mut f, &session, Request::Lock { id: 3 });
+    assert_eq!(session.all(), [Event::Locked { id: 3 }]);
+    drop(surfaces);
+}
+
+#[test]
 fn while_locked_nothing_is_shown_or_focused() {
     let mut f = Fixture::new(&["1280x720"]);
     let session = connected(&mut f);

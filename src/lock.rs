@@ -129,6 +129,13 @@ impl Reika {
         self.lock.session.is_some()
     }
 
+    /// Locked, and every output shows it, or the lock program died (which
+    /// leaves it locked): what the session's `Request::Lock` waits for.
+    pub fn lock_confirmed(&self) -> bool {
+        let session = self.lock.session.as_ref();
+        session.is_some_and(|s| !matches!(s.owner, Owner::Asking(_)))
+    }
+
     /// Locked, and the lock program has died.
     pub fn lock_abandoned(&self) -> bool {
         matches!(&self.lock.session, Some(s) if matches!(s.owner, Owner::Gone))

@@ -66,6 +66,8 @@ pub struct SessionLink {
     asking: Option<Asking>,
     /// A session started this compositor. Stays if the connection closes.
     started_by_session: bool,
+    /// The last `Request::Lock` that waits for its answer.
+    lock_asked: Option<u32>,
 }
 
 impl SessionLink {
@@ -406,6 +408,15 @@ impl Reika {
                     asking.show = true;
                 }
             }
+            // The session's idle policy, before sleep and after the screens
+            // went off. The answer comes in `refresh_session`.
+            Request::Lock { id } => {
+                self.session.lock_asked = Some(id);
+                if !self.is_locked() {
+                    tracing::info!("locking, as the session asked");
+                    self.start_locker();
+                }
+            }
         }
     }
 
@@ -462,6 +473,11 @@ impl Reika {
     /// Runs after every round: tells the session what is still open, or
     /// that nothing is, and shows a window if it asked for that.
     pub fn refresh_session(&mut self) {
+        if self.lock_confirmed()
+            && let Some(id) = self.session.lock_asked.take()
+        {
+            self.tell_session(Event::Locked { id });
+        }
         self.flush_session();
         if self.session.asking.as_ref().is_none_or(|a| a.gone) {
             return;
