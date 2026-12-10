@@ -291,3 +291,7 @@ locker = "swaylock -f"
 "XF86AudioNext" = "spawn-locked playerctl next"
 "XF86AudioPrev" = "spawn-locked playerctl previous"
 "XF86AudioStop" = "spawn-locked playerctl stop"
+# The power key opens the shell's power prompt; the shell holds logind's
+# handle-power-key lock, so logind leaves the key alone. Not while locked:
+# the lock screen has its own power button.
+"XF86PowerOff" = "spawn /usr/lib/reika-shell/reika-shell --power-key"

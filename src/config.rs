@@ -766,6 +766,13 @@ mod tests {
         assert_eq!(b.get(alt, Keysym::F4), Some(&Action::Close));
         // A tap of Meta asks the shell for the launcher.
         assert_eq!(b.meta_tap, Some(Action::Launcher(None)));
+        // The power key asks the shell for its power prompt, but not while locked.
+        assert_eq!(
+            b.get(Mods::default(), Keysym::XF86_PowerOff),
+            Some(&Action::Spawn(
+                "/usr/lib/reika-shell/reika-shell --power-key".into()
+            ))
+        );
         // Every built-in binding parses (the tap is not a key).
         assert_eq!(b.keys.len() + 1, s.bindings.len());
     }
