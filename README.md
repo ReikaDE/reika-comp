@@ -135,8 +135,8 @@ focused app), Alt+F4 (close), Ctrl+Alt+Left/Right (desktop to the left or
 right), Ctrl+Meta+Shift+Left/Right (take the focused window there),
 Ctrl+F1 to F6 (desktop *n*), Ctrl+Shift+F1 to F6 (send the focused window to
 desktop *n*), Meta+Left/Right (snap to a half), Meta+Up (maximize),
-Meta+Down (restore), Ctrl+Alt+L (lock, with swaylock unless the `[session]`
-settings name another locker), Ctrl+Alt+Backspace (quit), and volume,
+Meta+Down (restore), Ctrl+Alt+L (lock, with reika-shell's `reika-lock`, else swaylock, unless
+the `[session]` settings name another locker), Ctrl+Alt+Backspace (quit), and volume,
 brightness, and playback keys (through `wpctl`, `brightnessctl`, and
 `playerctl`). Only these last ones also work while the session is locked.
 For example:

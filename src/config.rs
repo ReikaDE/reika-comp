@@ -773,6 +773,10 @@ mod tests {
                 "/usr/lib/reika-shell/reika-shell --power-key".into()
             ))
         );
+        // Reika's lock screen locks, else swaylock; it may lock.
+        assert!(s.session.locker.contains("exec /usr/lib/reika-shell/reika-lock;"));
+        assert!(s.session.locker.contains("exec swaylock -f;"));
+        assert!(DEFAULTS.contains("\n\"/usr/lib/reika-shell/reika-lock\" = [\"lock\"]\n"));
         // Every built-in binding parses (the tap is not a key).
         assert_eq!(b.keys.len() + 1, s.bindings.len());
     }

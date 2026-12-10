@@ -156,8 +156,9 @@ names = []
 # The program that locks the session: run by the lock action, and again (at
 # most three times a minute) if it dies while the session is locked, which
 # stays locked until a lock program unlocks it. It needs the "lock" group
-# under [privileged]. Empty: none.
-locker = "swaylock -f"
+# under [privileged]. Empty: none. Reika's lock screen (from reika-shell),
+# or swaylock where that is not installed.
+locker = "if [ -x /usr/lib/reika-shell/reika-lock ]; then exec /usr/lib/reika-shell/reika-lock; else exec swaylock -f; fi"
 
 # Programs with privileges: "/path/to/program" = [groups].
 #
@@ -189,6 +190,7 @@ locker = "swaylock -f"
 [privileged]
 "/usr/lib/reika-shell/reika-shell" = ["windows"]
 "/usr/bin/waybar" = ["windows"]
+"/usr/lib/reika-shell/reika-lock" = ["lock"]
 "/usr/bin/swaylock" = ["lock"]
 "/usr/bin/grim" = ["capture"]
 "/usr/lib/xdg-desktop-portal-wlr" = ["capture"]

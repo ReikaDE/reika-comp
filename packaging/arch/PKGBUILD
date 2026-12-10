@@ -21,7 +21,8 @@ makedepends=(cargo git)
 # The tests start a real Xwayland, and X11 windows' titles need a font.
 checkdepends=(xorg-xwayland ttf-dejavu)
 optdepends=('xorg-xwayland: X11 programs'
-            'swaylock: locking'
+            'reika-shell: locking (reika-lock), and the power key'
+            'swaylock: locking, where reika-shell is not installed'
             'playerctl: keys for playback'
             'brightnessctl: keys for brightness')
 options=(!debug !lto)

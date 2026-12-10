@@ -938,7 +938,8 @@ fn a_dead_locker_is_started_again_at_most_three_times_a_minute() {
 
 #[test]
 fn the_lock_binding_runs_the_locker() {
-    assert_eq!(Settings::builtin().session.locker, "swaylock -f");
+    let builtin = Settings::builtin().session.locker;
+    assert!(builtin.contains("/usr/lib/reika-shell/reika-lock") && builtin.contains("swaylock -f"));
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("started");
     let options = Options {
