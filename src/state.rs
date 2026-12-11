@@ -155,6 +155,8 @@ pub struct Reika {
     pub x11_selections: u64,
     /// X display number once Xwayland is ready.
     pub xdisplay: Option<u32>,
+    /// Publishes `_NET_WORKAREA` to X11 programs (`xwayland::WorkArea`).
+    pub x11_work_area: Option<crate::xwayland::WorkArea>,
     pub xdg_activation_state: smithay::wayland::xdg_activation::XdgActivationState,
     pub xdg_foreign_state: smithay::wayland::xdg_foreign::XdgForeignState,
     /// `xdg-toplevel-icon`: icon names reach the shell (`reika_shell_v1`).
@@ -385,6 +387,7 @@ impl Reika {
             xwm: None,
             x11_selections: 0,
             xdisplay: None,
+            x11_work_area: None,
             xdg_activation_state,
             xdg_foreign_state,
             toplevel_icons,

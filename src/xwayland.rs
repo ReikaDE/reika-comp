@@ -13,11 +13,18 @@
 //!   sized to an output ("borderless", treated as fullscreen as KWin does)
 //!   and `_NET_WM_FULLSCREEN_MONITORS` (fork patch);
 //! - moves carry the size last asked for (`WindowData::x11_size`).
+//!
+//! `_NET_WORKAREA` is set on the root window from the usable area, through a
+//! connection of our own (smithay's `X11Wm` has no API for it). Programs
+//! that place their own windows read it: Steam's toasts (override-redirect,
+//! from SDL3's usable display bounds) sat at the bottom of the screen,
+//! under the panel, without it.
 
 use std::{
     io::{BufRead, BufReader},
     os::fd::OwnedFd,
     process::Stdio,
+    sync::mpsc,
     time::Duration,
 };
 
@@ -57,6 +64,98 @@ pub const READY_TIMEOUT: Duration = Duration::from_secs(5);
 pub struct X11Data {
     /// `_NET_WM_FULLSCREEN_MONITORS`: the area a fullscreen window spans.
     pub fullscreen_span: Option<Rectangle<i32, Logical>>,
+}
+
+/// Keeps `_NET_WORKAREA` on the X root window. The property is written
+/// from a thread with its own X connection: the compositor's thread must
+/// never wait for Xwayland, which may itself be waiting for the compositor.
+#[derive(Debug)]
+pub struct WorkArea {
+    sender: mpsc::Sender<[u32; 4]>,
+    last: Option<[u32; 4]>,
+}
+
+impl WorkArea {
+    fn start(display: u32) -> std::io::Result<WorkArea> {
+        let (sender, receiver) = mpsc::channel::<[u32; 4]>();
+        std::thread::Builder::new()
+            .name("x11-work-area".into())
+            .spawn(move || {
+                if let Err(e) = publish_work_area(display, receiver) {
+                    tracing::warn!("_NET_WORKAREA: {e}");
+                }
+            })?;
+        Ok(WorkArea { sender, last: None })
+    }
+
+    fn set(&mut self, area: [u32; 4]) {
+        if self.last == Some(area) {
+            return;
+        }
+        self.last = Some(area);
+        tracing::info!(?area, "_NET_WORKAREA");
+        let _ = self.sender.send(area);
+    }
+}
+
+/// Writes each area it receives to the root window, until the compositor
+/// drops the sender or the X server goes away.
+fn publish_work_area(
+    display: u32,
+    areas: mpsc::Receiver<[u32; 4]>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use x11rb::{
+        connection::Connection,
+        protocol::xproto::{AtomEnum, ConnectionExt, PropMode},
+        wrapper::ConnectionExt as _,
+    };
+    let (conn, screen) = x11rb::connect(Some(&format!(":{display}")))?;
+    let root = conn.setup().roots[screen].root;
+    let atom = conn.intern_atom(false, b"_NET_WORKAREA")?.reply()?.atom;
+    for area in areas {
+        conn.change_property32(PropMode::REPLACE, root, atom, AtomEnum::CARDINAL, &area)?;
+        conn.flush()?;
+    }
+    Ok(())
+}
+
+type Rect = Rectangle<i32, Logical>;
+
+/// The X root window's work area from the outputs' usable areas: their
+/// bounding box, less what panels take at its edges. (One rectangle for the
+/// whole root window is all `_NET_WORKAREA` can say; programs intersect it
+/// with their monitor.)
+pub fn work_area(outputs: &[(Rect, Rect)]) -> Option<[u32; 4]> {
+    let (first, _) = outputs.first()?;
+    let bounds = outputs.iter().fold(*first, |b, (geo, _)| b.merge(*geo));
+    let (x0, y0) = (bounds.loc.x, bounds.loc.y);
+    let (x1, y1) = (x0 + bounds.size.w, y0 + bounds.size.h);
+    let (mut left, mut top, mut right, mut bottom) = (x0, y0, x1, y1);
+    for (geo, usable) in outputs {
+        if geo.loc.x == x0 {
+            left = left.max(usable.loc.x);
+        }
+        if geo.loc.y == y0 {
+            top = top.max(usable.loc.y);
+        }
+        if geo.loc.x + geo.size.w == x1 {
+            right = right.min(usable.loc.x + usable.size.w);
+        }
+        if geo.loc.y + geo.size.h == y1 {
+            bottom = bottom.min(usable.loc.y + usable.size.h);
+        }
+    }
+    // X root coordinates start at 0, 0.
+    let (left, top) = (left.max(0), top.max(0));
+    if right <= left || bottom <= top {
+        return None;
+    }
+    Some([
+        left as u32,
+        top as u32,
+        (right - left) as u32,
+        (bottom - top) as u32,
+    ])
 }
 
 /// Starts Xwayland; `on_ready` runs once it is ready or failed (at most
@@ -127,6 +226,11 @@ pub fn start(state: &mut Reika, on_ready: impl FnOnce(&mut Reika, Option<u32>) +
                         state.xwm = Some(wm);
                         state.xdisplay = Some(display_number);
                         state.set_x11_cursor();
+                        match WorkArea::start(display_number) {
+                            Ok(area) => state.x11_work_area = Some(area),
+                            Err(e) => tracing::warn!("_NET_WORKAREA thread: {e}"),
+                        }
+                        state.publish_x11_work_area();
                     }
                     Err(e) => tracing::warn!("X11 window manager failed: {e}"),
                 }
@@ -160,6 +264,21 @@ fn x11_edge(edge: X11ResizeEdge) -> ResizeEdge {
 }
 
 impl Reika {
+    /// Tells X11 programs the usable area (`_NET_WORKAREA`), if it changed.
+    pub fn publish_x11_work_area(&mut self) {
+        if self.x11_work_area.is_none() {
+            return;
+        }
+        let outputs: Vec<_> = self
+            .space
+            .outputs()
+            .filter_map(|o| Some((self.space.output_geometry(o)?, self.work_area(o))))
+            .collect();
+        if let (Some(area), Some(publisher)) = (work_area(&outputs), self.x11_work_area.as_mut()) {
+            publisher.set(area);
+        }
+    }
+
     /// The root window's cursor (what X11 programs show over areas they do
     /// not set a cursor for).
     fn set_x11_cursor(&mut self) {
@@ -264,6 +383,12 @@ impl XwmHandler for Reika {
         // Menus and tooltips: where the X server put them, on top, no frame,
         // no focus. (Surface-relative geometry is always at 0, 0.)
         let loc = x.last_configure().loc;
+        tracing::debug!(
+            title = x.title(),
+            class = x.class(),
+            geometry = ?x.last_configure(),
+            "X11 override-redirect window mapped"
+        );
         let window = ReikaWindow::new_x11(x, &self.theme);
         self.space.map_element(window, loc, false);
         self.needs_redraw = true;
@@ -522,5 +647,32 @@ impl XwmHandler for Reika {
         tracing::warn!("X11 window manager disconnected");
         self.xwm = None;
         self.xdisplay = None;
+        self.x11_work_area = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Logical> {
+        Rectangle::new((x, y).into(), (w, h).into())
+    }
+
+    #[test]
+    fn work_area_spans_outputs_less_their_panels() {
+        // Side by side, a bottom panel on each.
+        let outputs = [
+            (rect(0, 0, 2560, 1440), rect(0, 0, 2560, 1396)),
+            (rect(2560, 0, 2560, 1440), rect(2560, 0, 2560, 1396)),
+        ];
+        assert_eq!(work_area(&outputs), Some([0, 0, 5120, 1396]));
+        // A left panel on the left output only; a top panel on the right one.
+        let outputs = [
+            (rect(0, 0, 1920, 1080), rect(48, 0, 1872, 1080)),
+            (rect(1920, 0, 1920, 1080), rect(1920, 30, 1920, 1050)),
+        ];
+        assert_eq!(work_area(&outputs), Some([48, 30, 3792, 1050]));
+        assert_eq!(work_area(&[]), None);
     }
 }

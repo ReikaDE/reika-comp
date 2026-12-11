@@ -181,7 +181,8 @@ impl Reika {
         }
     }
 
-    /// Maximized windows follow the usable area when exclusive zones change.
+    /// Maximized windows follow the usable area when exclusive zones change,
+    /// and X11 programs are told (`_NET_WORKAREA`).
     pub fn usable_area_changed(&mut self, output: &Output) {
         tracing::info!(output = output.name(), area = ?self.work_area(output), "usable area");
         let tiled: Vec<_> = self
@@ -198,6 +199,7 @@ impl Reika {
                 state.refit(window);
             }
         });
+        self.publish_x11_work_area();
         self.needs_redraw = true;
     }
 

@@ -1250,3 +1250,91 @@ fn nothing_is_pasted_from_x11_or_into_it_while_locked() {
         );
     }
 }
+
+/// `_NET_WORKAREA` on the root window, if set.
+fn work_area(x: &X) -> Option<[u32; 4]> {
+    let atom = x.atom("_NET_WORKAREA");
+    let reply = x
+        .conn
+        .get_property(false, x.root, atom, AtomEnum::CARDINAL, 0, 4)
+        .unwrap()
+        .reply()
+        .unwrap();
+    let values: Vec<u32> = reply.value32()?.collect();
+    values.try_into().ok()
+}
+
+/// Steam's toasts sat under the panel: they are override-redirect windows
+/// that Steam places at the bottom right of SDL3's usable display bounds,
+/// which come from `_NET_WORKAREA`, which was not set. The test client
+/// places a toast as SDL3 does: the display's bounds intersected with the
+/// first work area.
+#[test]
+fn x11_toasts_placed_from_the_work_area_clear_the_panel() {
+    use wayland_protocols_wlr::layer_shell::v1::client::{
+        zwlr_layer_shell_v1::Layer,
+        zwlr_layer_surface_v1::{Anchor, KeyboardInteractivity},
+    };
+    const PANEL: i32 = 44;
+    const TOAST: (u16, u16) = (300, 100);
+    const MARGIN: i32 = 8;
+
+    let mut f = Fixture::new(&["1920x1080"]);
+    let mut c = f.client();
+    let panel = c.layer(
+        Layer::Top,
+        Anchor::Bottom | Anchor::Left | Anchor::Right,
+        (0, PANEL as u32),
+        PANEL,
+        KeyboardInteractivity::None,
+    );
+    f.roundtrip(&mut c);
+    c.draw_layer(&panel, 0xffff_0000);
+    f.roundtrip(&mut c);
+    let x = X::connect(f.start_xwayland());
+
+    let expected = [0, 0, 1920, 1080 - PANEL as u32];
+    assert!(
+        f.pump_until(WAIT, |_| work_area(&x) == Some(expected)),
+        "_NET_WORKAREA is the usable area: {:?}",
+        work_area(&x)
+    );
+
+    // The toast, at the bottom right of the usable bounds.
+    let [ax, ay, aw, ah] = work_area(&x).unwrap().map(|v| v as i32);
+    let display = Rectangle::<i32, Logical>::new((0, 0).into(), (1920, 1080).into());
+    let usable = display
+        .intersection(Rectangle::new((ax, ay).into(), (aw, ah).into()))
+        .unwrap();
+    let toast_x = usable.loc.x + usable.size.w - TOAST.0 as i32 - MARGIN;
+    let toast_y = usable.loc.y + usable.size.h - TOAST.1 as i32 - MARGIN;
+    let id = x.window((toast_x as i16, toast_y as i16), TOAST, true);
+    x.map(id);
+    assert!(f.pump_until(WAIT, mapped(id)));
+
+    let window = x11_window(&f.state, id).unwrap();
+    let loc = f.state.space.element_location(&window).unwrap();
+    let toast = Rectangle::new(loc, (TOAST.0 as i32, TOAST.1 as i32).into());
+    let output = f.state.space.outputs().next().unwrap().clone();
+    let panel_geo = {
+        let map = smithay::desktop::layer_map_for_output(&output);
+        let layer = map.layers().next().expect("the panel");
+        map.layer_geometry(layer).unwrap()
+    };
+    assert_eq!(panel_geo.loc.y, 1080 - PANEL, "the panel is at the bottom");
+    assert!(
+        !toast.overlaps(panel_geo),
+        "the toast {toast:?} clears the panel {panel_geo:?}"
+    );
+    assert_eq!(toast.loc.y + toast.size.h, 1080 - PANEL - MARGIN);
+
+    // The panel goes away: the whole screen is usable again.
+    panel.layer_surface.destroy();
+    panel.surface.destroy();
+    f.roundtrip(&mut c);
+    assert!(
+        f.pump_until(WAIT, |_| work_area(&x) == Some([0, 0, 1920, 1080])),
+        "_NET_WORKAREA follows the usable area: {:?}",
+        work_area(&x)
+    );
+}

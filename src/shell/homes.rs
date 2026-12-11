@@ -61,6 +61,7 @@ impl Reika {
                 state.rehome(&window, &old, &new);
             }
         });
+        self.publish_x11_work_area();
         if new.is_empty() {
             return;
         }
