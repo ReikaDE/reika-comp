@@ -35,9 +35,10 @@ use smithay::{
 
 use crate::{
     backend::modes::ModeInfo,
-    displays::{Change, Head},
+    displays::{Change, Head, Use},
     privilege::{self, Group},
     state::Reika,
+    wayland::display_extras::{self, ConfigurationExtras},
 };
 
 const VERSION: u32 = 4;
@@ -87,11 +88,37 @@ pub struct ModeData {
 
 /// A configuration that a client puts together.
 #[derive(Debug)]
-struct Configuration {
+pub struct Configuration {
     serial: u32,
     /// Applied or tested.
-    used: bool,
+    pub used: bool,
     heads: Vec<(u64, Setting)>,
+    /// What `reika_displays_v1` adds.
+    pub extras: ConfigurationExtras,
+}
+
+impl Configuration {
+    /// One that cannot be used.
+    pub fn used() -> Configuration {
+        Configuration {
+            serial: 0,
+            used: true,
+            heads: Vec::new(),
+            extras: ConfigurationExtras::default(),
+        }
+    }
+}
+
+/// The ID of a head, if it is one of output management's.
+pub fn head_id(head: &ZwlrOutputHeadV1) -> Option<u64> {
+    head.data::<HeadData>().map(|data| data.id)
+}
+
+/// What a configuration holds, if it is one of output management's.
+pub fn configuration_of(configuration: &ZwlrOutputConfigurationV1) -> Option<Arc<Mutex<Configuration>>> {
+    configuration
+        .data::<ConfigurationData>()
+        .map(|data| data.0.clone())
 }
 
 /// What it says about a head.
@@ -140,6 +167,11 @@ impl OutputManagementState {
     pub fn serial(&self) -> u32 {
         self.serial
     }
+
+    /// Every head, by ID.
+    pub fn heads(&self) -> &[(u64, Head)] {
+        &self.heads
+    }
 }
 
 impl Reika {
@@ -169,6 +201,7 @@ impl Reika {
                 manager.serial = Some(state.serial);
             }
         }
+        self.refresh_display_extras();
     }
 
     fn use_configuration(
@@ -178,19 +211,41 @@ impl Reika {
         shared: &Mutex<Configuration>,
         test: bool,
     ) {
-        let (serial, changes) = {
+        let (serial, mut changes, extras) = {
             let mut configuration = shared.lock().expect("configuration");
             configuration.used = true;
             let changes = configuration.heads.iter();
             let changes: Vec<_> = changes.map(|(id, s)| (*id, s.change.clone())).collect();
-            (configuration.serial, changes)
+            let extras = std::mem::take(&mut configuration.extras);
+            (configuration.serial, changes, extras)
         };
         self.apply_waiting_changes();
         self.refresh_output_management();
         let state = &self.output_management;
         if serial != state.serial {
             resource.cancelled();
+            display_extras::not_applied(extras.trial);
             return;
+        }
+        // The extras name heads that are on in this configuration.
+        let on = |id: u64| changes.iter().any(|(other, c)| *other == id && c.enabled);
+        let off = extras.heads().find(|id| !on(*id));
+        if let Some(id) = off {
+            let name = state.heads.iter().find(|(other, _)| *other == id);
+            let name = name.map_or("a head", |(_, h)| h.monitor.connector.as_str());
+            tracing::warn!("display layout not applied: {name} has extras, and is not on in it");
+            resource.failed();
+            display_extras::not_applied(extras.trial);
+            return;
+        }
+        for (id, change) in &mut changes {
+            change.primary = extras.primary == Some(*id);
+            if let Some((_, policy)) = extras.vrr.iter().find(|(other, _)| other == id) {
+                change.vrr_policy = Some(*policy);
+            }
+            if let Some((_, bits)) = extras.bit_depth.iter().find(|(other, _)| other == id) {
+                change.bit_depth = Some(*bits);
+            }
         }
 
         let mut by_connector = Vec::new();
@@ -203,6 +258,7 @@ impl Reika {
                     config::Error::UnconfiguredHead,
                     format!("{name} is not configured"),
                 );
+                display_extras::not_applied(extras.trial);
                 return;
             } else {
                 // It released the head, so it stays as it is.
@@ -214,14 +270,24 @@ impl Reika {
             }
         }
         let what = if test { "tested" } else { "applied" };
-        match self.change_outputs(&by_connector, test) {
-            Ok(()) => {
+        let how = match (&extras.trial, test) {
+            (_, true) => Use::Test,
+            (Some((_, seconds)), false) => Use::Trial(std::time::Duration::from_secs(u64::from(*seconds))),
+            (None, false) => Use::Apply,
+        };
+        match self.change_outputs(&by_connector, how) {
+            Ok(trial) => {
                 tracing::info!("display layout {what}");
                 resource.succeeded();
+                match (trial, extras.trial) {
+                    (Some(id), Some((object, _))) => self.display_extras.started(id, object),
+                    (_, object) => display_extras::not_applied(object),
+                }
             }
             Err(e) => {
                 tracing::warn!("display layout not {what}: {e}");
                 resource.failed();
+                display_extras::not_applied(extras.trial);
             }
         }
     }
@@ -441,6 +507,7 @@ impl Dispatch2<ZwlrOutputManagerV1, Reika> for ManagerData {
                     serial,
                     used: false,
                     heads: Vec::new(),
+                    extras: ConfigurationExtras::default(),
                 };
                 data_init.init(id, ConfigurationData(Arc::new(Mutex::new(configuration))));
             }

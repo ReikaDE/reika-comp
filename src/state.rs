@@ -89,6 +89,7 @@ pub struct Reika {
     pub presentation: crate::presentation::PresentationState,
     pub displays: crate::displays::Displays,
     pub output_management: crate::wayland::output_management::OutputManagementState,
+    pub display_extras: crate::wayland::display_extras::DisplayExtrasState,
     /// A desktop switch being animated.
     pub slide: Option<crate::shell::Slide>,
     /// The window being moved by the pointer, and where letting go would snap it.
@@ -348,6 +349,7 @@ impl Reika {
             output_management: crate::wayland::output_management::OutputManagementState::new(
                 &dh_for_xwayland,
             ),
+            display_extras: crate::wayland::display_extras::DisplayExtrasState::new(&dh_for_xwayland),
             slide: None,
             moving: None,
             snap_preview: None,

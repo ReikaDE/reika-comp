@@ -904,3 +904,482 @@ fn misuse_is_a_protocol_error() {
     assert!(c.head(ONE).handle.is_alive());
     f.pump_until(Duration::from_millis(10), |_| false);
 }
+
+// reika_displays_v1: the primary screen, the VRR policy, the bit depth,
+// fixed settings, and trials (Phase 2 M6 part 3).
+
+mod extras {
+    use std::sync::{Arc, Mutex};
+
+    use reika_protocols::client::displays::{
+        reika_display_configuration_v1::ReikaDisplayConfigurationV1,
+        reika_display_head_v1::{self as head, ReikaDisplayHeadV1, VrrPolicy},
+        reika_display_trial_v1::{self as trial, ReikaDisplayTrialV1},
+        reika_displays_manager_v1::ReikaDisplaysManagerV1,
+    };
+    use wayland_client::{Connection, Dispatch, QueueHandle, WEnum};
+
+    use super::common::{ClientState, TestClient};
+
+    /// What a head object was told, as it is after its last `done`.
+    #[derive(Debug, Clone, Default, PartialEq)]
+    pub struct Told {
+        pub primary: bool,
+        pub vrr: Option<VrrPolicy>,
+        pub bits: u32,
+        pub vrr_capable: bool,
+        pub fixed: u32,
+        pub dones: usize,
+    }
+
+    #[derive(Debug, Default)]
+    pub struct HeadLog {
+        pending: Told,
+        pub told: Told,
+    }
+
+    pub type Shared<T> = Arc<Mutex<T>>;
+
+    pub fn manager(c: &mut TestClient) -> ReikaDisplaysManagerV1 {
+        c.bind_global("reika_displays_manager_v1", 1, ())
+    }
+
+    pub fn head(c: &TestClient, manager: &ReikaDisplaysManagerV1, name: &str) -> Shared<HeadLog> {
+        let log = Shared::default();
+        manager.get_head(&c.head(name).handle, &c.qh, log.clone());
+        log
+    }
+
+    /// The trial's events.
+    pub fn trial(
+        c: &TestClient,
+        configuration: &ReikaDisplayConfigurationV1,
+        seconds: u32,
+    ) -> Shared<Vec<String>> {
+        let log = Shared::default();
+        configuration.trial(seconds, &c.qh, log.clone());
+        log
+    }
+
+    impl Dispatch<ReikaDisplaysManagerV1, ()> for ClientState {
+        fn event(
+            _: &mut Self,
+            _: &ReikaDisplaysManagerV1,
+            _: <ReikaDisplaysManagerV1 as wayland_client::Proxy>::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+        }
+    }
+
+    impl Dispatch<ReikaDisplayHeadV1, Shared<HeadLog>> for ClientState {
+        fn event(
+            _: &mut Self,
+            _: &ReikaDisplayHeadV1,
+            event: head::Event,
+            log: &Shared<HeadLog>,
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            let mut log = log.lock().unwrap();
+            let p = &mut log.pending;
+            match event {
+                head::Event::Primary { primary } => p.primary = primary != 0,
+                head::Event::VrrPolicy { policy } => p.vrr = policy.into_result().ok(),
+                head::Event::BitDepth { bits } => p.bits = bits,
+                head::Event::Capabilities { capabilities } => {
+                    p.vrr_capable =
+                        matches!(capabilities, WEnum::Value(c) if c.contains(head::Capability::Vrr));
+                }
+                head::Event::Fixed { settings } => {
+                    p.fixed = match settings {
+                        WEnum::Value(s) => s.bits(),
+                        WEnum::Unknown(bits) => bits,
+                    };
+                }
+                head::Event::Done => {
+                    p.dones += 1;
+                    log.told = log.pending.clone();
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+    }
+
+    impl Dispatch<ReikaDisplayTrialV1, Shared<Vec<String>>> for ClientState {
+        fn event(
+            _: &mut Self,
+            _: &ReikaDisplayTrialV1,
+            event: trial::Event,
+            log: &Shared<Vec<String>>,
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            log.lock().unwrap().push(match event {
+                trial::Event::Kept => "kept".into(),
+                trial::Event::Reverted { reason } => format!("reverted {:?}", reason.into_result().unwrap()),
+                other => panic!("unexpected {other:?}"),
+            });
+        }
+    }
+
+    wayland_client::delegate_noop!(ClientState: ignore ReikaDisplayConfigurationV1);
+}
+
+use extras::Told;
+use reika_protocols::client::displays::{
+    reika_display_configuration_v1::ReikaDisplayConfigurationV1, reika_display_head_v1::VrrPolicy,
+    reika_displays_manager_v1::ReikaDisplaysManagerV1,
+};
+
+/// What a test adds to a configuration.
+type Extras = fn(&TestClient, &ReikaDisplayConfigurationV1);
+
+/// What a configuration asks that cannot be, the heads, and the extras.
+type Impossible = (&'static str, Vec<(&'static str, Ask)>, Extras);
+
+const FIXED_PRIMARY: u32 = 64;
+const FIXED_BIT_DEPTH: u32 = 32;
+
+/// Applies (or tests) a configuration with extras, and waits for its answer.
+fn ask_extras(
+    f: &mut Fixture,
+    c: &mut TestClient,
+    manager: &ReikaDisplaysManagerV1,
+    test: bool,
+    heads: &[(&str, Ask)],
+    extras: impl FnOnce(&TestClient, &ReikaDisplayConfigurationV1),
+) -> &'static str {
+    let serial = *c.state.displays.serials.last().unwrap();
+    let (configuration, index) = c.configuration(serial);
+    c.fill(&configuration, heads);
+    let more = manager.get_configuration(&configuration, &c.qh, ());
+    extras(c, &more);
+    if test {
+        configuration.test();
+    } else {
+        configuration.apply();
+    }
+    f.roundtrip(c);
+    more.destroy();
+    configuration.destroy();
+    f.roundtrip(c);
+    let answers = &c.state.displays.answers[index];
+    assert_eq!(answers.len(), 1, "one answer: {answers:?}");
+    answers[0]
+}
+
+fn told(log: &extras::Shared<extras::HeadLog>) -> Told {
+    log.lock().unwrap().told.clone()
+}
+
+#[test]
+fn heads_tell_the_primary_screen_vrr_policy_and_bit_depth() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = fixture_in(dir.path(), "");
+    headless::change_monitor(&mut f.state, TWO, |m| m.vrr_capable = false);
+    f.state.configure_outputs();
+    let mut c = f.display_client();
+    let manager = extras::manager(&mut c);
+    let (one, two) = (extras::head(&c, &manager, ONE), extras::head(&c, &manager, TWO));
+    f.roundtrip(&mut c);
+    let first = |primary, vrr_capable| Told {
+        primary,
+        vrr: Some(VrrPolicy::Off),
+        bits: 8,
+        vrr_capable,
+        fixed: 0,
+        dones: 1,
+    };
+    assert_eq!((told(&one), told(&two)), (first(true, true), first(false, false)));
+    assert_eq!(f.state.primary_output(), ONE, "the leftmost");
+
+    // The second becomes primary, and the first gets 10 bits and VRR for
+    // fullscreen windows; both are saved.
+    let answer = ask_extras(&mut f, &mut c, &manager, false, &[], |c, more| {
+        more.set_primary(&c.head(TWO).handle);
+        more.set_bit_depth(&c.head(ONE).handle, 10);
+        more.set_vrr_policy(&c.head(ONE).handle, VrrPolicy::Fullscreen);
+    });
+    assert_eq!(answer, "succeeded");
+    let one_now = Told {
+        primary: false,
+        vrr: Some(VrrPolicy::Fullscreen),
+        bits: 10,
+        dones: 2,
+        ..first(false, true)
+    };
+    assert_eq!((told(&one), told(&two).primary), (one_now, true));
+    assert_eq!(c.head(ONE).vrr, Some(true), "fullscreen is on for wlr");
+    assert_eq!(f.state.primary_output(), TWO);
+    let file = saved(dir.path()).unwrap();
+    assert!(
+        file.contains("bit-depth = 10") && file.contains("primary = true"),
+        "{file}"
+    );
+    assert!(file.contains("vrr = \"fullscreen\""), "{file}");
+
+    // A program that knows only wlr changes nothing of it.
+    let ask = set(|a| a.scale = Some(2.0));
+    assert_eq!(f.ask(&mut c, false, &[(ONE, ask)]), "succeeded");
+    f.roundtrip(&mut c);
+    assert_eq!(
+        (told(&one).bits, told(&one).vrr, told(&two).primary),
+        (10, Some(VrrPolicy::Fullscreen), true)
+    );
+
+    // And it is there at the next start.
+    let f = fixture_in(dir.path(), "");
+    assert_eq!(f.state.primary_output(), TWO);
+
+    // What cannot be.
+    let mut f = fixture_in(dir.path(), "");
+    headless::change_monitor(&mut f.state, TWO, |m| m.vrr_capable = false);
+    f.state.configure_outputs();
+    let mut c = f.display_client();
+    let manager = extras::manager(&mut c);
+    let impossible: [Impossible; 3] = [
+        ("vrr on a monitor without it", vec![], |c, more| {
+            more.set_vrr_policy(&c.head(TWO).handle, VrrPolicy::On);
+        }),
+        ("a primary screen that is off", vec![(ONE, off())], |c, more| {
+            more.set_primary(&c.head(ONE).handle);
+        }),
+        ("extras for a head that is off", vec![(ONE, off())], |c, more| {
+            more.set_bit_depth(&c.head(ONE).handle, 10);
+        }),
+    ];
+    let before = saved(dir.path());
+    for (what, heads, extras) in impossible {
+        assert_eq!(
+            ask_extras(&mut f, &mut c, &manager, false, &heads, extras),
+            "failed",
+            "{what}"
+        );
+        assert_eq!(saved(dir.path()), before, "{what}");
+    }
+}
+
+#[test]
+fn settings_fix_extras_and_say_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = "[[outputs]]\nmatch = \"HEADLESS-2\"\nprimary = true\nbit-depth = 10\n";
+    let mut f = fixture_in(dir.path(), settings);
+    let mut c = f.display_client();
+    let manager = extras::manager(&mut c);
+    let (one, two) = (extras::head(&c, &manager, ONE), extras::head(&c, &manager, TWO));
+    f.roundtrip(&mut c);
+    assert_eq!(told(&one).fixed, FIXED_PRIMARY, "another is marked primary");
+    assert_eq!(told(&two).fixed, FIXED_PRIMARY | FIXED_BIT_DEPTH);
+    assert_eq!((told(&two).primary, told(&two).bits), (true, 10));
+    for (what, extras) in [
+        (
+            "primary",
+            (|c, more| more.set_primary(&c.head(ONE).handle)) as Extras,
+        ),
+        ("bit depth", |c, more| more.set_bit_depth(&c.head(TWO).handle, 8)),
+    ] {
+        assert_eq!(
+            ask_extras(&mut f, &mut c, &manager, true, &[], extras),
+            "failed",
+            "{what}"
+        );
+    }
+    // What they already are is fine.
+    let answer = ask_extras(&mut f, &mut c, &manager, false, &[], |c, more| {
+        more.set_primary(&c.head(TWO).handle);
+        more.set_bit_depth(&c.head(TWO).handle, 10);
+        more.set_bit_depth(&c.head(ONE).handle, 10);
+    });
+    assert_eq!(answer, "succeeded");
+    let file = saved(dir.path()).unwrap();
+    assert!(!file.contains("primary"), "fixed, so not saved: {file}");
+}
+
+/// Two clients: one with a trial, and a wlr one.
+fn trial_fixture(dir: &Path) -> (Fixture, TestClient, ReikaDisplaysManagerV1) {
+    let mut f = fixture_in(dir, "");
+    let mut c = f.display_client();
+    let manager = extras::manager(&mut c);
+    (f, c, manager)
+}
+
+/// Asks for TWO at 2x as a trial.
+fn start_trial(
+    f: &mut Fixture,
+    c: &mut TestClient,
+    manager: &ReikaDisplaysManagerV1,
+) -> (
+    extras::Shared<Vec<String>>,
+    reika_protocols::client::displays::reika_display_trial_v1::ReikaDisplayTrialV1,
+) {
+    let serial = *c.state.displays.serials.last().unwrap();
+    let (configuration, index) = c.configuration(serial);
+    c.fill(&configuration, &[(TWO, set(|a| a.scale = Some(2.0)))]);
+    let more = manager.get_configuration(&configuration, &c.qh, ());
+    let log = extras::Shared::default();
+    let trial = more.trial(15, &c.qh, log.clone());
+    configuration.apply();
+    f.roundtrip(c);
+    assert_eq!(c.state.displays.answers[index], ["succeeded"]);
+    assert_eq!(geometry(f, TWO).unwrap().2, 2.0, "it is used");
+    (log, trial)
+}
+
+const BEFORE: Option<Geometry> = Some(((1280, 0), (1280, 800), 1.0));
+
+#[test]
+fn a_kept_trial_is_saved_and_one_put_back_is_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut f, mut c, manager) = trial_fixture(dir.path());
+    let (log, trial) = start_trial(&mut f, &mut c, &manager);
+    assert_eq!(saved(dir.path()), None, "not saved yet");
+    // Nothing else is applied meanwhile, but tests are fine.
+    let mut other = f.display_client();
+    assert_eq!(
+        f.ask(&mut other, false, &[(ONE, set(|a| a.scale = Some(2.0)))]),
+        "failed"
+    );
+    assert_eq!(
+        f.ask(&mut other, true, &[(ONE, set(|a| a.scale = Some(2.0)))]),
+        "succeeded"
+    );
+    trial.keep();
+    f.roundtrip(&mut c);
+    assert_eq!(*log.lock().unwrap(), ["kept"]);
+    assert!(saved(dir.path()).unwrap().contains("scale = 2.0"));
+    trial.revert();
+    f.roundtrip(&mut c);
+    assert_eq!(*log.lock().unwrap(), ["kept"], "nothing after the end");
+    assert_eq!(geometry(&f, TWO).unwrap().2, 2.0);
+
+    let dir = tempfile::tempdir().unwrap();
+    let (mut f, mut c, manager) = trial_fixture(dir.path());
+    let (log, trial) = start_trial(&mut f, &mut c, &manager);
+    trial.revert();
+    f.roundtrip(&mut c);
+    assert_eq!(*log.lock().unwrap(), ["reverted Requested"]);
+    assert_eq!((geometry(&f, TWO), saved(dir.path())), (BEFORE, None));
+    // Applying works again.
+    assert_eq!(
+        f.ask(&mut c, false, &[(ONE, set(|a| a.scale = Some(2.0)))]),
+        "succeeded"
+    );
+}
+
+#[test]
+fn a_trial_left_alone_comes_back_also_without_its_program() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut f, mut c, manager) = trial_fixture(dir.path());
+    let (log, _trial) = start_trial(&mut f, &mut c, &manager);
+    let started = std::time::Instant::now();
+    assert!(f.pump_until(Duration::from_secs(30), |state| state.displays.trial().is_none()));
+    // The program reads the end on its next roundtrip.
+    f.roundtrip(&mut c);
+    assert_eq!(*log.lock().unwrap(), ["reverted Expired"]);
+    assert!(
+        started.elapsed() >= Duration::from_secs(14),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!((geometry(&f, TWO), saved(dir.path())), (BEFORE, None));
+
+    // The program is gone: the compositor still puts it back.
+    let dir = tempfile::tempdir().unwrap();
+    let (mut f, mut c, manager) = trial_fixture(dir.path());
+    start_trial(&mut f, &mut c, &manager);
+    drop(c);
+    f.dispatch();
+    assert!(f.pump_until(Duration::from_secs(30), |state| state.displays.trial().is_none()));
+    assert_eq!((geometry(&f, TWO), saved(dir.path())), (BEFORE, None));
+}
+
+#[test]
+fn trials_end_when_the_monitors_change_or_never_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut f, mut c, manager) = trial_fixture(dir.path());
+    let (log, _trial) = start_trial(&mut f, &mut c, &manager);
+    connect(&mut f, ONE, false);
+    f.roundtrip(&mut c);
+    assert_eq!(*log.lock().unwrap(), ["reverted Monitors"]);
+    assert_eq!(geometry(&f, TWO).unwrap().2, 1.0);
+    assert_eq!(saved(dir.path()), None);
+
+    // A test, a failure, and an old serial start none.
+    let mut f = fixture();
+    let mut c = f.display_client();
+    let manager = extras::manager(&mut c);
+    for (test, heads) in [(true, vec![]), (false, vec![(ONE, off()), (TWO, off())])] {
+        let log = std::cell::RefCell::new(None);
+        let answer = ask_extras(&mut f, &mut c, &manager, test, &heads, |c, more| {
+            *log.borrow_mut() = Some(extras::trial(c, more, 15));
+        });
+        f.roundtrip(&mut c);
+        assert_eq!(answer, if test { "succeeded" } else { "failed" });
+        assert_eq!(
+            *log.into_inner().unwrap().lock().unwrap(),
+            ["reverted NotApplied"]
+        );
+        assert_eq!(f.state.displays.trial(), None);
+    }
+    let (configuration, _) = c.configuration(0);
+    c.fill(&configuration, &[]);
+    let more = manager.get_configuration(&configuration, &c.qh, ());
+    let log = extras::trial(&c, &more, 15);
+    configuration.apply();
+    f.roundtrip(&mut c);
+    assert_eq!(*log.lock().unwrap(), ["reverted NotApplied"], "cancelled");
+}
+
+#[test]
+fn misused_extras_are_protocol_errors() {
+    const MANAGER: &str = "reika_displays_manager_v1";
+    const MORE: &str = "reika_display_configuration_v1";
+    type Misuse = fn(&mut TestClient, &ReikaDisplaysManagerV1, u32);
+    let cases: [(&str, u32, Misuse); 6] = [
+        (MANAGER, 1, |c, manager, serial| {
+            let (configuration, _) = c.configuration(serial);
+            manager.get_configuration(&configuration, &c.qh, ());
+            manager.get_configuration(&configuration, &c.qh, ());
+        }),
+        (MORE, 1, |c, manager, serial| {
+            let (configuration, _) = c.configuration(serial);
+            c.fill(&configuration, &[]);
+            let more = manager.get_configuration(&configuration, &c.qh, ());
+            configuration.test();
+            more.set_primary(&c.head(ONE).handle);
+        }),
+        (MORE, 2, |c, manager, serial| {
+            let (configuration, _) = c.configuration(serial);
+            let more = manager.get_configuration(&configuration, &c.qh, ());
+            more.set_bit_depth(&c.head(ONE).handle, 8);
+            more.set_bit_depth(&c.head(ONE).handle, 10);
+        }),
+        (MORE, 4, |c, manager, serial| {
+            let (configuration, _) = c.configuration(serial);
+            let more = manager.get_configuration(&configuration, &c.qh, ());
+            more.set_bit_depth(&c.head(ONE).handle, 12);
+        }),
+        (MORE, 5, |c, manager, serial| {
+            let (configuration, _) = c.configuration(serial);
+            let more = manager.get_configuration(&configuration, &c.qh, ());
+            extras::trial(c, &more, 4);
+        }),
+        (MORE, 5, |c, manager, serial| {
+            let (configuration, _) = c.configuration(serial);
+            let more = manager.get_configuration(&configuration, &c.qh, ());
+            extras::trial(c, &more, 121);
+        }),
+    ];
+    let mut f = fixture();
+    for (interface, code, misuse) in cases {
+        let mut c = f.display_client();
+        let manager = extras::manager(&mut c);
+        let serial = *c.state.displays.serials.last().unwrap();
+        misuse(&mut c, &manager, serial);
+        protocol_error(&mut f, &mut c, interface, code);
+    }
+    let mut c = f.display_client();
+    assert_eq!(f.ask(&mut c, false, &[(TWO, off())]), "succeeded");
+}

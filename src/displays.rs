@@ -17,22 +17,31 @@
 //!   saved layout that cannot be set up, or that would leave no output on,
 //!   is kept, but not used until other monitors are connected, or until
 //!   another layout is applied.
+//! - **Trials** (`reika_displays_v1`) are used, not saved, and put back
+//!   unless they are kept in time: the timer is the compositor's, so a
+//!   program that is gone, or a screen with no picture, still gets the
+//!   earlier layout back. While one runs, nothing else is applied.
 //! - **A monitor** is known by its make, model, and serial number. Its
 //!   connector counts, too, if these are unknown, or the same for another
 //!   connected monitor (two MPG 271QX both say serial 0x01010101).
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use serde::{Deserialize, Serialize};
 use smithay::{
     output::Output,
+    reexports::calloop::timer::{TimeoutAction, Timer},
     utils::{Logical, Point, Rectangle, Size},
 };
 
 use crate::{
     backend::{Backend, headless, kms, modes::ModeInfo, winit},
     outputs::{
-        Monitor, OutputRule, Resolved, SCALES, Vrr, layout, logical_size, matching, resolve, round_scale,
+        BIT_DEPTHS, Monitor, OutputRule, Resolved, SCALES, Vrr, layout, logical_size, matching, resolve,
+        round_scale,
     },
     state::Reika,
 };
@@ -64,6 +73,8 @@ struct SavedMonitor {
     scale: Option<f64>,
     position: Option<[i32; 2]>,
     vrr: Option<Vrr>,
+    bit_depth: Option<u8>,
+    primary: Option<bool>,
 }
 
 /// The layout for one set of monitors, disabled ones included.
@@ -87,6 +98,11 @@ pub struct Change {
     pub position: Option<Point<i32, Logical>>,
     pub scale: Option<f64>,
     pub vrr: Option<bool>,
+    /// The policy, in place of `vrr`.
+    pub vrr_policy: Option<Vrr>,
+    pub bit_depth: Option<u8>,
+    /// To be the primary screen. Nothing asked: the primary screen stays.
+    pub primary: bool,
     /// Something that is not supported.
     pub unsupported: Option<&'static str>,
 }
@@ -97,10 +113,60 @@ pub struct Head {
     pub monitor: Monitor,
     pub enabled: bool,
     pub vrr: bool,
+    pub vrr_policy: Vrr,
+    pub bit_depth: u8,
+    pub primary: bool,
+    /// The settings that `[[outputs]]` fixes, as [`setting`] bits.
+    pub fixed: u32,
     /// These are only there while it is enabled.
     pub mode: Option<ModeInfo>,
     pub position: Option<Point<i32, Logical>>,
     pub scale: Option<f64>,
+}
+
+/// The settings of a head, as bits (`reika_display_head_v1.setting`).
+pub mod setting {
+    pub const ENABLED: u32 = 1;
+    pub const MODE: u32 = 2;
+    pub const SCALE: u32 = 4;
+    pub const POSITION: u32 = 8;
+    pub const VRR: u32 = 16;
+    pub const BIT_DEPTH: u32 = 32;
+    pub const PRIMARY: u32 = 64;
+}
+
+/// How a layout change is used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Use {
+    /// Only checked.
+    Test,
+    /// Used and saved.
+    Apply,
+    /// Used, and put back after this long unless it is kept.
+    Trial(Duration),
+}
+
+/// How a trial ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrialEnd {
+    Kept,
+    Reverted(Revert),
+}
+
+/// Why the layout from before came back (`reika_display_trial_v1.reason`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Revert {
+    Requested,
+    Expired,
+    Monitors,
+    /// It stopped working when it was set up again.
+    Failed,
+}
+
+#[derive(Debug)]
+struct Trial {
+    id: u64,
+    layout: SavedLayout,
 }
 
 /// What a backend sets up.
@@ -120,7 +186,12 @@ pub struct Displays {
     /// The file cannot be used, and is not written to.
     unusable: bool,
     /// A layout being applied, in place of the saved one.
-    trial: Option<SavedLayout>,
+    applying: Option<SavedLayout>,
+    /// A layout used in place of the saved one until it is kept.
+    trial: Option<Trial>,
+    last_trial: u64,
+    /// Trials that ended, for the clients.
+    ended: Vec<(u64, TrialEnd)>,
     /// The saved layout for these monitors does not work.
     ignored: Option<Vec<MonitorId>>,
     /// The last plan used a saved layout.
@@ -140,6 +211,28 @@ impl Displays {
     /// The connected monitors, enabled or not.
     pub fn monitors(&self) -> &[Monitor] {
         &self.monitors
+    }
+
+    /// What each connected monitor gets, in the order of [`Self::monitors`].
+    pub fn resolved(&self) -> &[Resolved] {
+        &self.resolved
+    }
+
+    /// The trial that runs.
+    pub fn trial(&self) -> Option<u64> {
+        self.trial.as_ref().map(|t| t.id)
+    }
+
+    /// The trials that ended since this was last asked.
+    pub fn take_ended(&mut self) -> Vec<(u64, TrialEnd)> {
+        std::mem::take(&mut self.ended)
+    }
+
+    /// Ends the trial, if one runs. The layout is not set up again.
+    fn end_trial(&mut self, end: TrialEnd) -> Option<SavedLayout> {
+        let trial = self.trial.take()?;
+        self.ended.push((trial.id, end));
+        Some(trial.layout)
     }
 
     pub fn load(path: Option<PathBuf>) -> Displays {
@@ -213,6 +306,8 @@ impl SavedLayout {
                 scale: saved.scale,
                 position: saved.position,
                 vrr: saved.vrr,
+                bit_depth: saved.bit_depth,
+                primary: saved.primary,
                 ..OutputRule::default()
             })
         };
@@ -244,6 +339,9 @@ fn read(path: &Path) -> Result<Vec<SavedLayout>, String> {
     for monitor in file.layouts.iter().flat_map(|l| &l.monitors) {
         if monitor.scale.is_some_and(|s| !SCALES.contains(&s)) {
             return Err(format!("{}: a scale out of range", monitor.id.model));
+        }
+        if monitor.bit_depth.is_some_and(|b| !BIT_DEPTHS.contains(&b)) {
+            return Err(format!("{}: a bit depth other than 8 or 10", monitor.id.model));
         }
         if monitor
             .position
@@ -338,12 +436,22 @@ impl Reika {
             let saved = saved.map(|s| s.rules(&monitors)).unwrap_or_default();
             [&defaults[..], &saved[..], &self.settings.outputs[..]].concat()
         };
-        let saved = match &displays.trial {
-            Some(trial) => Some(trial),
-            None if displays.ignored.is_some() => None,
-            None => displays.saved_for(&ids),
+        if displays
+            .trial
+            .as_ref()
+            .is_some_and(|t| t.layout.set() != sorted(&ids))
+        {
+            tracing::info!("display trial: the monitors changed; it ends");
+            displays.end_trial(TrialEnd::Reverted(Revert::Monitors));
+        }
+        let saved = match (&displays.applying, &displays.trial) {
+            (Some(layout), _) => Some(layout),
+            (None, Some(trial)) => Some(&trial.layout),
+            (None, None) if displays.ignored.is_some() => None,
+            (None, None) => displays.saved_for(&ids),
         };
-        let mut uses_saved = saved.is_some() && displays.trial.is_none();
+        let other = displays.applying.is_some() || displays.trial.is_some();
+        let mut uses_saved = saved.is_some() && !other;
         let mut resolved = resolve(&monitors, &rules(saved));
         if uses_saved && !resolved.iter().any(|r| r.enabled) {
             tracing::warn!("the saved display layout would leave no output on; it is not used");
@@ -351,7 +459,7 @@ impl Reika {
             resolved = resolve(&monitors, &rules(None));
         }
         let positions = layout(&monitors, &resolved);
-        let strict = uses_saved || displays.trial.is_some();
+        let strict = uses_saved || other;
         displays.uses_saved = uses_saved;
         displays.monitors = monitors;
         displays.defaults = defaults;
@@ -386,6 +494,16 @@ impl Reika {
         if self.set_up_outputs() {
             return;
         }
+        if self
+            .displays
+            .end_trial(TrialEnd::Reverted(Revert::Failed))
+            .is_some()
+        {
+            tracing::warn!("display trial: it does not work any more; the earlier layout is back");
+            if self.set_up_outputs() {
+                return;
+            }
+        }
         // Only a strict plan fails. The display may have been taken away
         // meanwhile, which says nothing about the layout.
         if self.backend.controls_display() {
@@ -401,6 +519,7 @@ impl Reika {
     /// The connected monitors by connector, enabled or not.
     pub fn heads(&self) -> Vec<Head> {
         let displays = &self.displays;
+        let primary = self.primary_output();
         let head = |(monitor, resolved): (&Monitor, &Resolved)| {
             let output = self.output_of(monitor);
             let mode = output.and_then(|o| o.current_mode()).and_then(|mode| {
@@ -410,9 +529,24 @@ impl Reika {
                 };
                 monitor.modes.iter().find(is_it).copied()
             });
+            let fixed = self.fixed(monitor);
+            let bits = [
+                setting::ENABLED,
+                setting::MODE,
+                setting::SCALE,
+                setting::POSITION,
+                setting::VRR,
+                setting::BIT_DEPTH,
+                setting::PRIMARY,
+            ];
+            let fixed = bits.iter().zip(fixed).filter(|(_, r)| r.is_some());
             Head {
                 enabled: output.is_some(),
                 vrr: resolved.vrr != Vrr::Off && monitor.vrr_capable,
+                vrr_policy: resolved.vrr,
+                bit_depth: resolved.bit_depth,
+                primary: output.is_some() && monitor.connector == primary,
+                fixed: fixed.fold(0, |all, (bit, _)| all | bit),
                 mode,
                 position: output.map(|o| o.current_location()),
                 scale: output.map(|o| o.current_scale().fractional_scale()),
@@ -427,6 +561,31 @@ impl Reika {
             .collect();
         heads.sort_by(|a, b| a.monitor.connector.cmp(&b.monitor.connector));
         heads
+    }
+
+    /// The rules of `[[outputs]]` that fix each setting of a monitor, in
+    /// the order of [`setting`]. Marking another monitor primary fixes
+    /// this one's, too.
+    fn fixed<'a>(&'a self, monitor: &'a Monitor) -> [Option<&'a OutputRule>; 7] {
+        let (monitors, settings) = (self.displays.monitors(), &self.settings.outputs[..]);
+        let set_by = |has: fn(&OutputRule) -> bool| {
+            let rules = matching(monitors, monitor, settings);
+            rules.filter(|r| has(r)).last()
+        };
+        let primary = set_by(|r| r.primary.is_some()).or_else(|| {
+            let others = monitors.iter().filter(|m| m.connector != monitor.connector);
+            let mut rules = others.flat_map(|m| matching(monitors, m, settings));
+            rules.find(|r| r.primary == Some(true))
+        });
+        [
+            set_by(|r| r.enabled.is_some()),
+            set_by(|r| r.mode.is_some()),
+            set_by(|r| r.scale.is_some()),
+            set_by(|r| r.position.is_some()),
+            set_by(|r| r.vrr.is_some()),
+            set_by(|r| r.bit_depth.is_some()),
+            primary,
+        ]
     }
 
     fn output_of(&self, monitor: &Monitor) -> Option<&Output> {
@@ -444,6 +603,15 @@ impl Reika {
         // What each is to have, to compare with what it would get.
         let mut wanted = Vec::new();
         let mut places = Vec::new();
+        let mut asked_primary = changes
+            .iter()
+            .filter(|(_, c)| c.primary)
+            .map(|(name, c)| (name, c.enabled));
+        let primary = match (asked_primary.next(), asked_primary.next()) {
+            (Some(_), Some(_)) => return Err("two primary screens".into()),
+            (Some((name, false)), _) => return Err(format!("{name}: a primary screen that is off")),
+            (one, _) => one.map(|(name, _)| name),
+        };
         for ((monitor, id), current) in monitors.iter().zip(&ids).zip(&displays.resolved) {
             let name = &monitor.connector;
             let head = heads.iter().find(|h| h.monitor.connector == *name);
@@ -464,8 +632,14 @@ impl Reika {
                 Some(scale) => return Err(format!("{name}: scale {scale} is out of range")),
                 None => current.scale,
             };
-            let vrr = match change.vrr {
-                Some(on) if on != head.vrr => match on {
+            let vrr = match (change.vrr_policy, change.vrr) {
+                (Some(policy), _) => match policy {
+                    Vrr::On | Vrr::Fullscreen if policy != current.vrr && !monitor.vrr_capable => {
+                        return Err(format!("{name}: it has no adaptive sync"));
+                    }
+                    policy => policy,
+                },
+                (None, Some(on)) if on != head.vrr => match on {
                     true if !monitor.vrr_capable => {
                         return Err(format!("{name}: it has no adaptive sync"));
                     }
@@ -475,20 +649,16 @@ impl Reika {
                 // Also "fullscreen", which is on for programs.
                 _ => current.vrr,
             };
+            let bit_depth = match change.bit_depth {
+                Some(bits) if BIT_DEPTHS.contains(&bits) => bits,
+                Some(bits) => return Err(format!("{name}: bit depth {bits} is not 8 or 10")),
+                None => current.bit_depth,
+            };
+            let is_primary = primary == Some(name);
 
             // Keys of `[[outputs]]` keep their values, and are not saved. A
             // value that was saved before is kept for when they are gone.
-            let set_by = |has: fn(&OutputRule) -> bool| {
-                let rules = matching(monitors, monitor, settings);
-                rules.filter(|r| has(r)).last()
-            };
-            let fixed = [
-                set_by(|r| r.enabled.is_some()),
-                set_by(|r| r.mode.is_some()),
-                set_by(|r| r.scale.is_some()),
-                set_by(|r| r.position.is_some()),
-                set_by(|r| r.vrr.is_some()),
-            ];
+            let fixed = self.fixed(monitor);
             let fixed_position = fixed[3].and_then(|r| r.position).map(|[x, y]| (x, y).into());
             let position = change.position.or(fixed_position).or(head.position);
             if position.is_some_and(|p| !valid_position(p)) {
@@ -504,6 +674,11 @@ impl Reika {
                 ("scale", change.enabled && scale != current.scale),
                 ("position", change.enabled && position != fixed_position),
                 ("vrr", change.enabled && vrr != current.vrr),
+                ("bit depth", change.enabled && bit_depth != current.bit_depth),
+                (
+                    "primary screen",
+                    primary.is_some() && is_primary != current.primary,
+                ),
             ];
             for ((key, changed), rule) in changed.into_iter().zip(fixed) {
                 if let (true, Some(rule)) = (changed, rule) {
@@ -548,9 +723,17 @@ impl Reika {
                     Some(_) => old.and_then(|o| o.vrr),
                     None => Some(vrr),
                 },
+                bit_depth: match fixed[5] {
+                    Some(_) => old.and_then(|o| o.bit_depth),
+                    None => Some(bit_depth),
+                },
+                primary: match (fixed[6], primary) {
+                    (None, Some(_)) => is_primary.then_some(true),
+                    _ => old.and_then(|o| o.primary),
+                },
             };
             layout_now.monitors.push(saved);
-            wanted.push((change.enabled, mode, scale, position, vrr));
+            wanted.push((change.enabled, mode, scale, position, vrr, bit_depth));
         }
         if !wanted.iter().any(|w| w.0) {
             return Err("no output would be left on".into());
@@ -572,7 +755,7 @@ impl Reika {
         let rules = [&displays.defaults[..], &layout_now.rules(monitors), &settings[..]].concat();
         let resolved = resolve(monitors, &rules);
         let positions = layout(monitors, &resolved);
-        for (i, (enabled, mode, scale, position, vrr)) in wanted.into_iter().enumerate() {
+        for (i, (enabled, mode, scale, position, vrr, bit_depth)) in wanted.into_iter().enumerate() {
             let (r, name) = (&resolved[i], &monitors[i].connector);
             let mode_is = |m: ModeInfo| r.mode.is_some_and(|i2| same_mode(&monitors[i].modes[i2], &m));
             let as_wanted = r.enabled == enabled
@@ -580,6 +763,7 @@ impl Reika {
                     || (mode.is_some_and(mode_is)
                         && r.scale == scale
                         && r.vrr == vrr
+                        && r.bit_depth == bit_depth
                         && position.is_none_or(|p| positions[i] == Some(p))));
             if !as_wanted {
                 return Err(format!("{name}: the settings would change it"));
@@ -596,32 +780,82 @@ impl Reika {
     }
 
     /// Applies changes to the layout, for every connected monitor (by
-    /// connector), and saves it. All of them, or none. `test` only checks
-    /// them: whether the hardware can do them is only known by trying.
-    pub fn change_outputs(&mut self, changes: &[(String, Change)], test: bool) -> Result<(), String> {
+    /// connector), and saves it. All of them, or none. A test only checks
+    /// them: whether the hardware can do them is only known by trying. A
+    /// trial gives its ID.
+    pub fn change_outputs(&mut self, changes: &[(String, Change)], how: Use) -> Result<Option<u64>, String> {
         if self.is_locked() {
             return Err("the session is locked".into());
         }
         if !self.outputs_can_change() {
             return Err("an output is off or missing, or another terminal is shown".into());
         }
+        if how != Use::Test && self.displays.trial.is_some() {
+            return Err("a trial runs".into());
+        }
         let layout = self.changed_layout(changes)?;
-        if test {
-            return Ok(());
+        if how == Use::Test {
+            return Ok(None);
         }
         let outputs = self.outputs();
-        self.displays.trial = Some(layout);
+        self.displays.applying = Some(layout);
         let worked = self.set_up_outputs();
-        let layout = self.displays.trial.take().expect("the trial");
+        let layout = self.displays.applying.take().expect("the layout");
         if !worked {
             self.configure_outputs();
             return Err("an output could not be set up; the earlier layout is back".into());
         }
-        self.displays.save(layout);
+        let trial = match how {
+            Use::Trial(time) => {
+                self.displays.last_trial += 1;
+                let id = self.displays.last_trial;
+                self.displays.trial = Some(Trial { id, layout });
+                let expire = move |_, _: &mut (), state: &mut Reika| {
+                    state.revert_trial(id, Revert::Expired);
+                    TimeoutAction::Drop
+                };
+                if let Err(e) = self.loop_handle.insert_source(Timer::from_duration(time), expire) {
+                    tracing::error!("display trial: no timer ({e}); it is put back now");
+                    self.revert_trial(id, Revert::Expired);
+                    return Err("no timer for the trial".into());
+                }
+                tracing::info!("display trial {id}: for {} s", time.as_secs());
+                Some(id)
+            }
+            _ => {
+                self.displays.save(layout);
+                None
+            }
+        };
         if self.space.outputs().any(|o| !outputs.contains(o)) {
             self.start_settling();
         }
-        Ok(())
+        Ok(trial)
+    }
+
+    /// Saves the trial's layout, if it still runs.
+    pub fn keep_trial(&mut self, id: u64) {
+        if self.displays.trial() != Some(id) {
+            return;
+        }
+        let layout = self.displays.end_trial(TrialEnd::Kept).expect("the trial");
+        tracing::info!("display trial {id}: kept");
+        self.displays.save(layout);
+        self.displays.uses_saved = true;
+    }
+
+    /// Puts the layout from before the trial back, if it still runs.
+    pub fn revert_trial(&mut self, id: u64, why: Revert) {
+        if self.displays.trial() != Some(id) {
+            return;
+        }
+        tracing::info!("display trial {id}: put back ({why:?})");
+        self.displays.end_trial(TrialEnd::Reverted(why));
+        let outputs = self.outputs();
+        self.configure_outputs();
+        if self.space.outputs().any(|o| !outputs.contains(o)) {
+            self.start_settling();
+        }
     }
 }
 

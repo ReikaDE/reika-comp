@@ -89,6 +89,8 @@ pub struct Resolved {
     pub color_mode: crate::color::Mode,
     /// Bits per channel wanted for scanout: 8 or 10.
     pub bit_depth: u8,
+    /// Marked as the primary screen.
+    pub primary: bool,
 }
 
 /// Bit depths an output can be set to.
@@ -125,6 +127,7 @@ pub fn resolve(monitors: &[Monitor], rules: &[OutputRule]) -> Vec<Resolved> {
             let mut vrr = None;
             let mut color_mode = None;
             let mut bit_depth = None;
+            let mut primary = None;
             for rule in matching(monitors, m, rules) {
                 enabled = rule.enabled.or(enabled);
                 mode = rule.mode.clone().or(mode);
@@ -133,6 +136,7 @@ pub fn resolve(monitors: &[Monitor], rules: &[OutputRule]) -> Vec<Resolved> {
                 vrr = rule.vrr.or(vrr);
                 color_mode = rule.color_mode.or(color_mode);
                 bit_depth = rule.bit_depth.or(bit_depth);
+                primary = rule.primary.or(primary);
             }
             let bit_depth = match bit_depth {
                 Some(b) if BIT_DEPTHS.contains(&b) => b,
@@ -178,6 +182,7 @@ pub fn resolve(monitors: &[Monitor], rules: &[OutputRule]) -> Vec<Resolved> {
                 vrr: vrr.unwrap_or_default(),
                 color_mode: color_mode.unwrap_or_default(),
                 bit_depth,
+                primary: primary == Some(true),
             }
         })
         .collect()

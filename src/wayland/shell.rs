@@ -67,15 +67,22 @@ impl Reika {
     }
 
     /// The primary screen: the one `[[outputs]]` marks `primary`, else the
-    /// leftmost (then topmost) one that is on. Empty when none is on.
+    /// one the layout in use marks (`reika_displays_v1`), else the leftmost
+    /// (then topmost) one that is on. Empty when none is on.
     pub fn primary_output(&self) -> String {
         let outputs = self.outputs();
         let monitors = self.displays.monitors();
-        let marked = monitors.iter().filter(|m| {
+        let in_settings = monitors.iter().filter(|m| {
             let rules = crate::outputs::matching(monitors, m, &self.settings.outputs);
             rules.filter_map(|r| r.primary).last() == Some(true)
         });
-        for monitor in marked {
+        let resolved = self.displays.resolved();
+        let in_layout = monitors
+            .iter()
+            .zip(resolved)
+            .filter(|(_, r)| r.primary)
+            .map(|(m, _)| m);
+        for monitor in in_settings.chain(in_layout) {
             if outputs.iter().any(|o| o.name() == monitor.connector) {
                 return monitor.connector.clone();
             }

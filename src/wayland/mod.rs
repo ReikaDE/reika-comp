@@ -6,6 +6,7 @@
 mod activation;
 mod compositor;
 mod decoration;
+pub mod display_extras;
 mod input_method;
 mod layer;
 pub mod output_management;
