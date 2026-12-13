@@ -171,8 +171,9 @@ position = [40, 40]
 "Ctrl+Alt+BackSpace" = "none"
 ```
 
-The settings library is the `reika-config` crate in `config/` (MIT), to be
-shared with other Reika components.
+The settings are read with
+[`reika-config`](https://github.com/ReikaDE/reika-config), which other Reika
+components share.
 
 Window titles use the theme's UI font (Chakra Petch, from `reika-fonts`) with
 the system's Japanese fallback; without it installed they use a system sans.
@@ -197,5 +198,4 @@ See `CONTRIBUTING.md` for the rules every Reika repository follows.
 ## License
 
 `GPL-3.0-or-later`, see `LICENSES/`. `resources/fallback-theme.toml` and
-`tests/data/theme/` are copies of `reika-theme` output under MIT; the
-`reika-config` library in `config/` is MIT.
+`tests/data/theme/` are copies of `reika-theme` output under MIT.

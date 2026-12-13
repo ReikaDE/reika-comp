@@ -1369,10 +1369,10 @@ dependencies = [
 [[package]]
 name = "reika-config"
 version = "0.1.0"
+source = "git+https://github.com/ReikaDE/reika-config?rev=f4e85fa947bae4e16abfd35d23486efa433451b6#f4e85fa947bae4e16abfd35d23486efa433451b6"
 dependencies = [
  "rustix 1.1.6",
  "serde",
- "tempfile",
  "toml 0.9.12+spec-1.1.0",
 ]
 
