@@ -75,6 +75,11 @@ outputs = []
 [appearance]
 # Theme ID from reika-theme: "night" (dark) or "smog" (light).
 theme = "night"
+# The forms of Han characters in Reika's programs when their language is not
+# Chinese, Japanese, or Korean: "ja", "zh-CN", "zh-TW", "zh-HK", or "ko".
+# Read by Reika's programs, not the compositor. Reika's settings also write
+# a fontconfig rule, so other programs follow for text without a language.
+han = "ja"
 
 [cursor]
 # XCursor theme. Empty: XCURSOR_THEME, then "default". Programs started by

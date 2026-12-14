@@ -201,6 +201,8 @@ pub struct Desktops {
 #[serde(default, rename_all = "kebab-case")]
 pub struct Appearance {
     pub theme: String,
+    /// Read by Reika's programs (the toolkit's `Appearance`), not here.
+    pub han: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -808,7 +810,7 @@ mod tests {
             ]
         );
         let sub = |name: &str| keys(table[name].as_table().unwrap());
-        assert_eq!(sub("appearance"), ["theme"]);
+        assert_eq!(sub("appearance"), ["han", "theme"]);
         assert_eq!(sub("cursor"), ["size", "theme"]);
         assert_eq!(sub("desktops"), ["count", "names"]);
         assert_eq!(
