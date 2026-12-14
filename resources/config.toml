@@ -199,6 +199,7 @@ locker = "if [ -x /usr/lib/reika-shell/reika-lock ]; then exec /usr/lib/reika-sh
 "/usr/bin/swaylock" = ["lock"]
 "/usr/bin/grim" = ["capture"]
 "/usr/lib/xdg-desktop-portal-wlr" = ["capture"]
+"/usr/lib/reika-settings/reika-settings" = ["outputs"]
 "/usr/bin/wlr-randr" = ["outputs"]
 "/usr/bin/kanshi" = ["outputs"]
 "/usr/bin/wlopm" = ["outputs"]
