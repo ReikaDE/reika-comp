@@ -83,7 +83,8 @@ han = "ja"
 
 [cursor]
 # XCursor theme. Empty: XCURSOR_THEME, then "default". Programs started by
-# the compositor get the theme and size in XCURSOR_THEME and XCURSOR_SIZE.
+# the compositor get the theme and size in XCURSOR_THEME and XCURSOR_SIZE,
+# and a change reaches the session's (systemd's) environment too.
 theme = ""
 # Size in logical pixels. 0: XCURSOR_SIZE, then 24.
 size = 0

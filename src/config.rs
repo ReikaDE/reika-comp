@@ -536,6 +536,7 @@ impl Reika {
             *self.cursors.borrow_mut() =
                 crate::cursor::Cursors::new(theme, size, self.options.cursor_path.clone());
             self.needs_redraw = true;
+            self.report_cursors();
         }
         if old.windows.gaps != new.windows.gaps {
             let tiled: Vec<_> = self

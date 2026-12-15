@@ -68,6 +68,8 @@ pub struct SessionLink {
     started_by_session: bool,
     /// The last `Request::Lock` that waits for its answer.
     lock_asked: Option<u32>,
+    /// The first report went out: later ones only update the cursor.
+    reported: bool,
 }
 
 impl SessionLink {
@@ -328,6 +330,22 @@ impl Reika {
     pub fn report_ready(&mut self) {
         let variables = self.program_environment().into_iter();
         let variables = variables.map(|(name, value)| (name.into(), value.map(OsString::into_vec)));
+        let event = Event::Environment(variables.collect());
+        self.tell_session(event);
+        self.session.reported = true;
+    }
+
+    /// Tells the session the cursor's theme and size again after they
+    /// changed, for programs that start later. Not before the first report,
+    /// which the session waits for, and which has them anyway.
+    pub fn report_cursors(&mut self) {
+        if !self.session.reported {
+            return;
+        }
+        let variables = self.program_environment().into_iter();
+        let variables = variables
+            .filter(|(name, _)| name.starts_with("XCURSOR_"))
+            .map(|(name, value)| (name.into(), value.map(OsString::into_vec)));
         let event = Event::Environment(variables.collect());
         self.tell_session(event);
     }

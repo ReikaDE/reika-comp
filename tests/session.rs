@@ -139,6 +139,43 @@ fn wait_gone(f: &mut Fixture, session: &Session, id: u32) {
     panic!("the session did not hear that every window is gone");
 }
 
+/// A cursor change after the first report tells the session the new
+/// theme and size, and nothing else; before it, nothing.
+#[test]
+fn a_cursor_change_is_reported_after_the_first_report() {
+    let mut f = Fixture::new(&["1280x720"]);
+    let session = connected(&mut f);
+    let mut settings = f.state.settings.clone();
+    settings.cursor.theme = "Early".into();
+    f.state.apply_settings(settings.clone());
+    settle(&mut f);
+    assert_eq!(session.all(), [], "not before the first report");
+
+    f.state.report_ready();
+    settle(&mut f);
+    assert!(matches!(session.all().as_slice(), [Event::Environment(_)]));
+
+    settings.cursor = reika_comp::config::Cursor {
+        theme: "Later".into(),
+        size: 48,
+    };
+    f.state.apply_settings(settings.clone());
+    settle(&mut f);
+    let cursor = |theme: &str, size: &str| {
+        Event::Environment(vec![
+            (b"XCURSOR_THEME".to_vec(), Some(theme.as_bytes().to_vec())),
+            (b"XCURSOR_SIZE".to_vec(), Some(size.as_bytes().to_vec())),
+        ])
+    };
+    assert_eq!(session.all(), [cursor("Later", "48")]);
+
+    // Another setting: nothing.
+    settings.windows.gaps = !settings.windows.gaps;
+    f.state.apply_settings(settings);
+    settle(&mut f);
+    assert_eq!(session.all(), []);
+}
+
 #[test]
 fn without_windows_there_is_no_wait() {
     let mut f = Fixture::new(&["1280x720"]);
