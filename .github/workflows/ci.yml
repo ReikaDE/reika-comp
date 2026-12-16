@@ -3,6 +3,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 jobs:
   rust:
@@ -11,5 +12,10 @@ jobs:
       # XWayland tests start a real Xwayland; X11 windows have titles, which
       # need a font; the KMS backend reads monitor names with libdisplay-info.
       system-packages: xorg-xwayland ttf-dejavu libdisplay-info
+  package:
+    # The Arch package, built from source, installed, and started: slow, so
+    # on main and on demand.
+    if: github.event_name != 'pull_request'
+    uses: ReikaDE/reika-epoch/.github/workflows/package.yml@main
   reuse:
     uses: ReikaDE/reika-epoch/.github/workflows/reuse.yml@main

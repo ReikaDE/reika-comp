@@ -2,3 +2,4 @@
 # What makepkg leaves.
 /packaging/arch/*
 !/packaging/arch/PKGBUILD
+!/packaging/arch/check-installed.sh

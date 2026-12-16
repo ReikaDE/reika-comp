@@ -26,7 +26,7 @@ optdepends=('xorg-xwayland: X11 programs'
             'playerctl: keys for playback'
             'brightnessctl: keys for brightness')
 options=(!debug !lto)
-source=("${pkgname}::git+${REIKA_SRC:+file://}${REIKA_SRC:-ssh://git@github.com/ReikaDE/reika-comp.git}")
+source=("${pkgname}::git+${REIKA_SRC:+file://}${REIKA_SRC:-https://github.com/ReikaDE/reika-comp.git}")
 sha256sums=(SKIP)
 
 pkgver() {
