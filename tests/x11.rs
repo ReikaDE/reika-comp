@@ -1338,3 +1338,61 @@ fn x11_toasts_placed_from_the_work_area_clear_the_panel() {
         work_area(&x)
     );
 }
+
+/// Phase 2 exit test: the taskbar came over a fullscreen game while a Steam
+/// toast showed, because the toast was the top window. A window that places
+/// itself shows above the game, and the game still covers the panel; an
+/// ordinary window above the game brings the panel back.
+#[test]
+fn a_toast_over_a_fullscreen_window_leaves_the_panel_covered() {
+    use reika_comp::shell::Hit;
+    use wayland_protocols_wlr::layer_shell::v1::client::{
+        zwlr_layer_shell_v1::Layer,
+        zwlr_layer_surface_v1::{Anchor, KeyboardInteractivity},
+    };
+    let mut f = Fixture::new(&["1920x1080"]);
+    let mut c = f.client();
+    let panel = c.layer(
+        Layer::Top,
+        Anchor::Bottom | Anchor::Left | Anchor::Right,
+        (0, 44),
+        44,
+        KeyboardInteractivity::None,
+    );
+    f.roundtrip(&mut c);
+    c.draw_layer(&panel, 0xffff_0000);
+    f.roundtrip(&mut c);
+    let x = X::connect(f.start_xwayland());
+    let output = f.state.space.outputs().next().unwrap().clone();
+    let window_at = |s: &Reika, x: f64, y: f64| match s.hit((x, y).into()) {
+        Some(Hit::Window { window, .. }) => Some(window),
+        _ => None,
+    };
+
+    let game = x.window((0, 0), (1920, 1080), false);
+    x.no_decorations(game);
+    x.map(game);
+    assert!(f.pump_until(WAIT, mapped(game)));
+    let game_w = x11_window(&f.state, game).unwrap();
+    assert!(f.pump_until(WAIT, |_| game_w.is_fullscreen()), "fullscreen");
+    assert!(f.state.fullscreen_on_top(&output));
+
+    let toast = x.window((1600, 900), (300, 100), true);
+    x.map(toast);
+    assert!(f.pump_until(WAIT, mapped(toast)));
+    let toast_w = x11_window(&f.state, toast).unwrap();
+    assert!(f.state.fullscreen_on_top(&output), "with the toast");
+    assert_eq!(f.state.top_window(&output), Some(&game_w));
+    assert_eq!(window_at(&f.state, 100.0, 1070.0), Some(game_w), "over the panel");
+    assert_eq!(
+        window_at(&f.state, 1700.0, 950.0),
+        Some(toast_w),
+        "the toast shows"
+    );
+
+    let other = x.window((0, 0), (400, 300), false);
+    x.map(other);
+    assert!(f.pump_until(WAIT, mapped(other)));
+    assert!(!f.state.fullscreen_on_top(&output), "with an ordinary window");
+    assert_eq!(window_at(&f.state, 100.0, 1070.0), None, "the panel is back");
+}

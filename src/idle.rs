@@ -103,7 +103,10 @@ impl Reika {
         }
         if let Some(window) = self.space.elements().find(|w| w.has_surface(&root)) {
             return self.window_output(window).is_some_and(|output| {
-                let covered = self.fullscreen_on_top(&output) && self.top_window(&output) != Some(window);
+                // Below the fullscreen window (a menu can be above it).
+                let top = self.top_window(&output);
+                let mut below = self.space.elements().take_while(|w| Some(*w) != top);
+                let covered = self.fullscreen_on_top(&output) && below.any(|w| w == window);
                 self.is_on(&output) && !covered
             });
         }

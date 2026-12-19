@@ -76,12 +76,15 @@ impl Reika {
         }
     }
 
-    /// The top window on an output.
+    /// The top window on an output. Not X11 windows that place themselves
+    /// (menus, tooltips, Steam's toasts): above a fullscreen window, they
+    /// must not bring the panels over it.
     pub fn top_window(&self, output: &Output) -> Option<&ReikaWindow> {
         let geo = self.space.output_geometry(output)?;
         self.space
             .elements()
             .rev()
+            .filter(|w| !w.is_override_redirect())
             .find(|w| self.space.element_geometry(w).is_some_and(|g| g.overlaps(geo)))
     }
 
