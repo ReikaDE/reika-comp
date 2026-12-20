@@ -123,12 +123,14 @@ impl DndGrabHandler for Reika {
         _seat: Seat<Self>,
         _location: Point<f64, Logical>,
     ) {
+        self.end_toplevel_drag(true);
         self.dnd_icon = None;
         self.dnd_touch = None;
         self.needs_redraw = true;
     }
 
     fn cancelled(&mut self, _seat: Seat<Self>, _location: Point<f64, Logical>) {
+        self.end_toplevel_drag(false);
         self.dnd_icon = None;
         self.dnd_touch = None;
         self.needs_redraw = true;
@@ -148,6 +150,33 @@ impl WaylandDndGrabHandler for Reika {
             source.cancel();
             return;
         }
+        let at = match type_ {
+            GrabType::Pointer => seat.get_pointer().map(|p| p.current_location()),
+            GrabType::Touch => seat
+                .get_touch()
+                .and_then(|t| t.grab_start_data())
+                .map(|start| *self.touch_points.get(&start.slot).unwrap_or(&start.location)),
+        };
+        match self.toplevel_drag_source(&source) {
+            Some(source) => {
+                let drag = source.drag();
+                self.start_drag(source, icon, seat, serial, type_);
+                self.begin_toplevel_drag(drag, at.unwrap_or_default());
+            }
+            None => self.start_drag(source, icon, seat, serial, type_),
+        }
+    }
+}
+
+impl Reika {
+    fn start_drag<S: Source>(
+        &mut self,
+        source: S,
+        icon: Option<WlSurface>,
+        seat: Seat<Self>,
+        serial: Serial,
+        type_: GrabType,
+    ) {
         match type_ {
             GrabType::Pointer => {
                 let pointer = seat.get_pointer().expect("pointer");

@@ -9,6 +9,7 @@
 pub mod capture;
 pub mod clipboard;
 pub mod displays;
+pub mod dragging;
 pub mod lock;
 pub mod power;
 pub mod presentation;
@@ -538,6 +539,7 @@ pub struct ClientState {
     pub power: power::PowerEvents,
     pub presentation: presentation::PresentationEvents,
     pub clipboard: clipboard::ClipboardEvents,
+    pub drags: dragging::DragEvents,
     pub shell: shell::ShellEvents,
     /// `xdg-foreign`: handles received, and how many imports have ended.
     pub foreign_handles: Vec<String>,

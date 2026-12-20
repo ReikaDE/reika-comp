@@ -13,6 +13,7 @@ pub mod output_management;
 mod seat;
 pub mod shell;
 pub mod tearing;
+pub mod toplevel_drag;
 pub mod window_list;
 pub mod workspace;
 mod xdg_shell;

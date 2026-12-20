@@ -201,6 +201,8 @@ impl Dispatch<WlDataDevice, ()> for ClientState {
         if let wl_data_device::Event::Selection { id } = event {
             state.clipboard.offered += u32::from(id.is_some());
             state.clipboard.clipboard = id.map(Offer::Clipboard);
+        } else {
+            super::dragging::device_event(state, event);
         }
     }
 

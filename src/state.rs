@@ -117,6 +117,8 @@ pub struct Reika {
     pub grab_cursor: Option<smithay::input::pointer::CursorIcon>,
     pub cursors: std::cell::RefCell<crate::cursor::Cursors>,
     pub dnd_icon: Option<WlSurface>,
+    /// Windows that programs move with a drag and drop.
+    pub toplevel_drags: crate::wayland::toplevel_drag::ToplevelDrags,
     /// The touchpad gesture in progress.
     pub gesture: Option<crate::pointer::Gesture>,
     /// The keyboard focus changed: pointer constraints are checked after
@@ -252,6 +254,7 @@ impl Reika {
         let xdg_foreign_state = smithay::wayland::xdg_foreign::XdgForeignState::new::<Self>(&dh);
         let toplevel_icons = smithay::wayland::xdg_toplevel_icon::XdgToplevelIconManager::new::<Self>(&dh);
         crate::wayland::tearing::init(&dh);
+        crate::wayland::toplevel_drag::init(&dh);
         smithay::wayland::text_input::TextInputManagerState::new::<Self>(&dh);
         smithay::wayland::input_method::InputMethodManagerState::new::<Self, _>(&dh, privilege::unsandboxed);
         smithay::wayland::virtual_keyboard::VirtualKeyboardManagerState::new::<Self, _>(
@@ -364,6 +367,7 @@ impl Reika {
             grab_cursor: None,
             cursors: std::cell::RefCell::new(crate::cursor::Cursors::new(None, None, None)),
             dnd_icon: None,
+            toplevel_drags: Default::default(),
             gesture: None,
             check_pointer_constraint: false,
             touch_points: Default::default(),

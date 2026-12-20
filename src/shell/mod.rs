@@ -189,6 +189,8 @@ impl Reika {
         }
         let loc = if window.is_fullscreen() {
             self.space.output_geometry(&output).unwrap_or_default().loc
+        } else if let Some(loc) = self.dragged_location(&window) {
+            loc
         } else {
             // Maximized windows are placed as if not, so restoring has a place to go.
             // Assume a frame for placement until the client says otherwise:
@@ -588,6 +590,7 @@ impl Reika {
     pub fn window_destroyed(&mut self, window: &ReikaWindow) {
         let was_focused = self.focused_window().as_ref() == Some(window);
         let parent = self.parent_of(window);
+        self.detach_dragged_window(window);
         self.space.unmap_elem(window);
         self.unmapped.retain(|w| w != window);
         self.minimized.retain(|w| w != window);

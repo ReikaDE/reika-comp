@@ -137,11 +137,8 @@ impl Reika {
         for slot in self.stacking(&output) {
             match slot {
                 Slot::Windows => {
-                    if let Some((window, origin)) = self.space.element_under(pos) {
-                        return Some(Hit::Window {
-                            window: window.clone(),
-                            origin,
-                        });
+                    if let Some((window, origin)) = self.window_for_input(pos) {
+                        return Some(Hit::Window { window, origin });
                     }
                 }
                 Slot::Layer(layer) => {

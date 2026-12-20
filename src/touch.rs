@@ -103,6 +103,7 @@ impl Reika {
             return;
         }
         if self.dnd_touch == Some(slot) {
+            self.move_dragged_window(pos);
             self.needs_redraw = true;
         }
         let under = self.pointer_target(pos).0;

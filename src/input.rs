@@ -332,6 +332,9 @@ impl Reika {
     pub fn pointer_motion_to(&mut self, pos: Point<f64, Logical>, time: InputTime) {
         let serial = SERIAL_COUNTER.next_serial();
         let pointer = self.seat.get_pointer().expect("pointer");
+        if self.dnd_touch.is_none() {
+            self.move_dragged_window(pos);
+        }
         let (under, frame) = self.pointer_target(pos);
         self.set_frame_hover(frame);
         pointer.motion(

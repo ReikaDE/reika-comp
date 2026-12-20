@@ -29,7 +29,8 @@ Phase 1, milestones 1 (nested window manager), 2 (clients), and 3
   frames drawn by one GLES pixel shader (chamfer, outline, glow, shadow)
   with the title in the theme's UI font and line-icon controls
 - `wl_shm`, `linux-dmabuf` (nested), viewporter, fractional scale,
-  clipboard, primary selection, drag and drop
+  clipboard, primary selection, drag and drop, also with a window that
+  follows the pointer (`xdg-toplevel-drag`: browser tabs)
 - `wlr-layer-shell`: exclusive zones shrink the usable area, `on_demand` and
   `exclusive` keyboard interactivity, popups kept on their output and closed
   by a press outside them; fullscreen windows cover panels but not overlays
