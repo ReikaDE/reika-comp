@@ -6,7 +6,10 @@
 //!
 //! - **Off is not disabled:** an output that is off keeps its global, its
 //!   place, its windows, and its lock surface. It only draws nothing.
-//! - **Input from a person turns every output on** (`Reika::wake`).
+//! - **Input from a person turns every output on** (`Reika::wake`). Without
+//!   any output, it looks for monitors: with none connected, the kernel may
+//!   put the graphics card to sleep, and then it does not notice one that
+//!   is turned on. Looking wakes the card.
 //! - **While any output is off, changes to the outputs wait:** hotplug and
 //!   settings. Some monitors drop the connection when they are turned off,
 //!   and come back asleep. Setting an output up shows a frame, so taking
@@ -28,7 +31,7 @@
 //!   during the switch was taken away, and the others were set up again
 //!   without permission.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use smithay::{
     output::Output,
@@ -56,6 +59,10 @@ const SETTLE: Duration = Duration::from_secs(8);
 /// How often to look again whether an end of holding can take effect.
 const RETRY: Duration = Duration::from_secs(1);
 
+/// How often input looks for monitors while there is no output: it can take
+/// the kernel a while.
+const LOOK: Duration = Duration::from_secs(3);
+
 /// How often surfaces on an output that is off get frame callbacks:
 /// programs that wait for their next frame would hang without.
 const FRAMES: Duration = Duration::from_secs(1);
@@ -72,6 +79,8 @@ pub struct PowerState {
     settling: bool,
     /// Counts the times outputs were turned on, for the timer.
     woken: u64,
+    /// When input last looked for monitors.
+    looked: Option<Instant>,
 }
 
 pub struct ManagerGlobal;
@@ -140,6 +149,7 @@ impl Reika {
                 // Turning one on failed, or is not done: try (again).
                 self.needs_redraw = true;
             }
+            self.look_for_monitors();
             return;
         }
         let off = std::mem::take(&mut self.power.off);
@@ -159,6 +169,20 @@ impl Reika {
         }
         self.needs_redraw = true;
         self.start_settling();
+    }
+
+    /// Looks at the connections if there is no output, unless it just did.
+    fn look_for_monitors(&mut self) {
+        if self.space.outputs().next().is_some() || !self.backend.controls_display() {
+            return;
+        }
+        if self.power.looked.is_some_and(|at| at.elapsed() < LOOK) {
+            return;
+        }
+        tracing::info!("input without an output: looking for monitors");
+        self.update_outputs();
+        // Not counting the time that it took.
+        self.power.looked = Some(Instant::now());
     }
 
     /// Holds outputs whose monitors drop out, for a while: after turning one

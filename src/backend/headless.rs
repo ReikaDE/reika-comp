@@ -592,6 +592,16 @@ pub fn set_connected(state: &mut Reika, name: &str, connected: bool) {
     state.update_outputs();
 }
 
+/// Like `set_connected`, but nothing hears of it, as while the graphics card
+/// sleeps (tests).
+pub fn set_connected_unnoticed(state: &mut Reika, name: &str, connected: bool) {
+    if let Backend::Headless(b) = &mut state.backend {
+        for o in b.outputs.iter_mut().filter(|o| o.output.name() == name) {
+            o.connected = connected;
+        }
+    }
+}
+
 /// Changes what a virtual monitor says it is (tests). Nothing hears of it
 /// before the next change.
 pub fn change_monitor(state: &mut Reika, name: &str, change: impl FnOnce(&mut Monitor)) {

@@ -536,6 +536,32 @@ fn a_monitor_that_is_gone_is_not_turned_on_first() {
     assert_eq!(f.state.outputs().len(), 1);
 }
 
+/// The graphics card may sleep while no monitor is connected, and not notice
+/// one that is turned on.
+#[test]
+fn input_without_an_output_looks_for_monitors() {
+    let mut f = Fixture::new(&["1280x800", "1280x800"]);
+    connect(&mut f, "HEADLESS-1", false);
+    connect(&mut f, "HEADLESS-2", false);
+    assert!(f.state.outputs().is_empty());
+    for name in ["HEADLESS-1", "HEADLESS-2"] {
+        headless::set_connected_unnoticed(&mut f.state, name, true);
+    }
+    for _ in 0..3 {
+        f.dispatch();
+    }
+    assert!(f.state.outputs().is_empty());
+    f.key(KEY_A, KeyState::Pressed);
+    f.state.after_round();
+    assert_eq!(f.state.outputs().len(), 2);
+    // With an output, input does not look.
+    headless::set_connected_unnoticed(&mut f.state, "HEADLESS-2", false);
+    f.key(KEY_A, KeyState::Released);
+    f.key(KEY_A, KeyState::Pressed);
+    f.state.after_round();
+    assert_eq!(f.state.outputs().len(), 2);
+}
+
 // While another virtual terminal takes the display, the kernel refuses
 // changes before the session's pause arrives.
 
