@@ -26,7 +26,7 @@ use smithay::{
             utils::CommitCounter,
         },
     },
-    utils::{Buffer as BufferCoords, Physical, Rectangle, Scale, Transform, user_data::UserDataMap},
+    utils::{Buffer as BufferCoords, Physical, Point, Rectangle, Scale, Transform, user_data::UserDataMap},
 };
 
 use crate::{
@@ -142,6 +142,10 @@ impl FrameStyle {
 pub struct FrameInput {
     /// The client's window geometry in device pixels, on the output.
     pub client: Rectangle<i32, Physical>,
+    /// The part of it the client's surfaces cover, from its top-left corner:
+    /// nothing of the frame is drawn there. (An X11 window that is resized
+    /// can be larger than its last buffer.)
+    pub contents: Rectangle<i32, Physical>,
     pub scale: f64,
     pub active: bool,
     /// Maximized or tiled: no chamfer.
@@ -190,6 +194,7 @@ fn program(renderer: &mut GlesRenderer) -> Result<GlesPixelProgram, GlesError> {
         u("u_chamfer", _1f),
         u("u_border", _1f),
         u("u_title_bottom", _1f),
+        u("u_hole", _4f),
         u("u_line", _1f),
         u("u_outline", _4f),
         u("u_title", _4f),
@@ -276,6 +281,11 @@ pub fn frame_element(
         glow[3] = 0.0;
     }
     let sf = s as f32;
+    // The client area starts inside the margin, the outline, and the title bar.
+    let hole = Rectangle::new(
+        input.contents.loc + Point::new(m + b, m + b + title_h),
+        input.contents.size,
+    );
     let uniforms = vec![
         Uniform::new(
             "u_rect",
@@ -296,6 +306,15 @@ pub fn frame_element(
         ),
         Uniform::new("u_border", b as f32),
         Uniform::new("u_title_bottom", (m + b + title_h) as f32),
+        Uniform::new(
+            "u_hole",
+            [
+                hole.loc.x as f32,
+                hole.loc.y as f32,
+                (hole.loc.x + hole.size.w) as f32,
+                (hole.loc.y + hole.size.h) as f32,
+            ],
+        ),
         Uniform::new("u_line", if input.active { rd(2.0) as f32 } else { 0.0 }),
         Uniform::new("u_outline", outline),
         Uniform::new("u_title", style.title),
@@ -384,6 +403,7 @@ pub fn preview_element(
         Uniform::new("u_chamfer", 0.0f32),
         Uniform::new("u_border", b as f32),
         Uniform::new("u_title_bottom", (m + b) as f32),
+        Uniform::new("u_hole", [0.0f32; 4]),
         Uniform::new("u_line", 0.0f32),
         Uniform::new("u_outline", style.outline_active),
         Uniform::new("u_title", style.haze),

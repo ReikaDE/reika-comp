@@ -14,7 +14,7 @@ use smithay::{
         element::{AsRenderElements, surface::WaylandSurfaceRenderElement},
         gles::GlesRenderer,
     },
-    desktop::{Window, WindowSurfaceType, space::SpaceElement},
+    desktop::{Window, WindowSurfaceType, space::SpaceElement, utils::bbox_from_surface_tree},
     output::Output,
     reexports::{
         wayland_protocols::xdg::{
@@ -492,14 +492,23 @@ impl ReikaWindow {
         location: Point<i32, Physical>,
         scale: Scale<f64>,
     ) -> Option<FrameElement> {
-        let client = self.client_geometry();
+        let geometry = self.client_geometry();
         let client = Rectangle::new(
-            location + client.loc.to_physical_precise_round(scale),
-            client.size.to_physical_precise_round(scale),
+            location + geometry.loc.to_physical_precise_round(scale),
+            geometry.size.to_physical_precise_round(scale),
         );
+        let contents = self
+            .wl_surface()
+            .map(|s| bbox_from_surface_tree(&s, Point::default() - geometry.loc))
+            .and_then(|r| {
+                r.to_physical_precise_round(scale)
+                    .intersection(Rectangle::from_size(client.size))
+            })
+            .unwrap_or_default();
         let screens = self.data().screens_button;
         let input = FrameInput {
             client,
+            contents,
             scale: scale.x,
             active: self.is_activated(),
             square: self.is_maximized() || self.data().snap.is_some(),

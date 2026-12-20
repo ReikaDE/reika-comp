@@ -247,3 +247,52 @@ fn maximized_frames_have_no_chamfer() {
     // The top-right corner pixel is outline, not cut away.
     assert_eq!(shot.pixel(1279, 0), rgb(f.state.theme.color("cyan")));
 }
+
+/// Phase 2 exit test: a translucent terminal showed the frame's client
+/// ground instead of the windows behind it. A framed window blends with what
+/// is behind it as one without a frame does, up to its edges.
+#[test]
+fn translucent_contents_show_what_is_behind_the_window() {
+    const HALF: u32 = 0x8000_0080; // Premultiplied.
+    for scale in [1.0f64, 1.5, 2.0] {
+        let output = format!("{}x{}*{scale}", (800.0 * scale) as i32, (600.0 * scale) as i32);
+        let mut f = Fixture::with_theme(&[&output], "night");
+        let mut c = f.client();
+        let mut add = |f: &mut Fixture, framed: bool, size, color, at: (i32, i32)| {
+            let w = c.toplevel(framed);
+            f.roundtrip(&mut c);
+            c.ack_and_draw(&w, Some(size), color);
+            f.roundtrip(&mut c);
+            let window = f.window(&w);
+            f.state.space.map_element(window.clone(), at, false);
+            assert_eq!(window.has_frame(), framed);
+            w
+        };
+        add(&mut f, false, (800, 600), 0xff00_ff00, (0, 0));
+        add(&mut f, false, (100, 100), HALF, (20, 20));
+        let framed = add(&mut f, true, (300, 200), HALF, (300, 200));
+        let window = f.window(&framed);
+        f.state.activate(&window); // With its glow.
+        f.roundtrip(&mut c);
+        c.ack_and_draw(&framed, Some((300, 200)), HALF);
+        f.roundtrip(&mut c);
+        assert!(window.is_activated());
+        f.render();
+        let headless = f.state.backend.headless().unwrap();
+        let shot = headless.snapshot("HEADLESS-1").unwrap();
+        let px = |v: i32| (v as f64 * scale).round() as usize;
+        let bare = shot.pixel(px(70), px(70));
+        assert_eq!(bare & 0xff, 0x80, "scale {scale}: {bare:08x}");
+
+        // The client area: inside a 1 px outline and the 30 px title bar.
+        let (x0, y0) = (px(301), px(231));
+        let (x1, y1) = (x0 + px(300) - 1, y0 + px(200) - 1);
+        for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1), (px(450), px(330))] {
+            assert_eq!(shot.pixel(x, y), bare, "scale {scale}: at {x}, {y}");
+        }
+        // The outline is still there right beside it.
+        let cyan = rgb(f.state.theme.color("cyan"));
+        assert_eq!(shot.pixel(x0 - 1, px(330)), cyan, "scale {scale}");
+        assert_eq!(shot.pixel(px(450), y1 + 1), cyan, "scale {scale}");
+    }
+}

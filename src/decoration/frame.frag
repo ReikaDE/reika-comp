@@ -21,6 +21,7 @@ uniform vec4 u_rect;        // outer window rect x0, y0, x1, y1
 uniform float u_chamfer;    // 0 when tiled or maximized
 uniform float u_border;     // outline width (1 px up to 199 %, 2 px from 200 %)
 uniform float u_title_bottom; // y where the title bar ends (outer coordinates)
+uniform vec4 u_hole;        // x0, y0, x1, y1 left empty: the client's contents; none when x0 == x1
 uniform float u_line;       // active line thickness below the outline, 0 when inactive
 
 // Colors: straight (not premultiplied) sRGB-encoded RGBA from the tokens.
@@ -70,6 +71,12 @@ vec4 premul(vec4 c, float a) { return vec4(c.rgb * c.a * a, c.a * a); }
 
 void main() {
     vec2 p = v_coords * size;
+    // Behind the contents, so that translucent ones show what is behind the
+    // window, not the client ground, glow, or shadow.
+    if (p.x > u_hole.x && p.x < u_hole.z && p.y > u_hole.y && p.y < u_hole.w) {
+        gl_FragColor = vec4(0.0);
+        return;
+    }
     vec2 a = u_rect.xy;
     vec2 b = u_rect.zw;
 
