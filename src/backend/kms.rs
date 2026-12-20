@@ -78,12 +78,9 @@ use smithay::{
     utils::{DeviceFd, Transform},
     wayland::dmabuf::DmabufFeedbackBuilder,
 };
-use smithay_drm_extras::{
-    display_info,
-    drm_scanner::{DrmScanEvent, DrmScanner},
-};
+use smithay_drm_extras::drm_scanner::{DrmScanEvent, DrmScanner};
 
-use super::{Backend, modes::ModeInfo};
+use super::{Backend, edid::Identity, modes::ModeInfo};
 use crate::{
     outputs::{Monitor, Vrr},
     presentation::{self, Feedback},
@@ -806,13 +803,13 @@ fn mode_infos(connector: &connector::Info) -> Vec<ModeInfo> {
 
 /// A connected monitor as the output settings see it.
 fn monitor_of(drm: &impl smithay::reexports::drm::control::Device, connector: &connector::Info) -> Monitor {
-    let info = display_info::for_connector(drm, connector.handle());
+    let identity = Identity::of(drm, connector.handle());
     let text = |v: Option<String>| v.unwrap_or_else(|| "Unknown".into());
     Monitor {
         connector: connector_name(connector),
-        make: text(info.as_ref().and_then(|i| i.make())),
-        model: text(info.as_ref().and_then(|i| i.model())),
-        serial: info.as_ref().and_then(|i| i.serial()).unwrap_or_default(),
+        make: text(identity.make),
+        model: text(identity.model),
+        serial: identity.serial.unwrap_or_default(),
         modes: mode_infos(connector),
         width_mm: connector.size().map_or(0, |s| s.0),
         height_mm: connector.size().map_or(0, |s| s.1),

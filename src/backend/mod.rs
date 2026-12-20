@@ -5,6 +5,7 @@
 //! (the hardware, from a text console).
 
 pub mod devices;
+mod edid;
 pub mod headless;
 pub mod kms;
 pub mod modes;
