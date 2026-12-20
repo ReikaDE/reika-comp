@@ -9,8 +9,8 @@ repository = "https://github.com/ReikaDE/reika-comp"
 
 [workspace.dependencies]
 # Every crate uses ReikaDE/smithay at the revision in reika-epoch/pins.env.
-smithay = { git = "https://github.com/ReikaDE/smithay", rev = "2bd50d0e3af9a9ffee84d280a99acc3386541ca7", default-features = false }
-smithay-drm-extras = { git = "https://github.com/ReikaDE/smithay", rev = "2bd50d0e3af9a9ffee84d280a99acc3386541ca7" }
+smithay = { git = "https://github.com/ReikaDE/smithay", rev = "ec353d355a64041de8091780b3ee83157bc5d76a", default-features = false }
+smithay-drm-extras = { git = "https://github.com/ReikaDE/smithay", rev = "ec353d355a64041de8091780b3ee83157bc5d76a" }
 # Reika's private protocols, at PROTOCOLS_REV in reika-epoch/pins.env.
 reika-protocols = { git = "https://github.com/ReikaDE/reika-protocols", rev = "40e7be5d75fbc41c11f2df0d2df077482e88d0bb" }
 # Layered settings, at CONFIG_REV in reika-epoch/pins.env.

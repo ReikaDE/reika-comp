@@ -1396,3 +1396,44 @@ fn a_toast_over_a_fullscreen_window_leaves_the_panel_covered() {
     assert!(!f.state.fullscreen_on_top(&output), "with an ordinary window");
     assert_eq!(window_at(&f.state, 100.0, 1070.0), None, "the panel is back");
 }
+
+/// Phase 2 exit test: a game's launcher was invisible. Wine opened it with
+/// an opacity of 0, then deleted the property, as a window without it is
+/// opaque; it was still drawn with 0.
+#[test]
+fn a_window_whose_opacity_is_deleted_is_opaque() {
+    const OPAQUE: u32 = 0xff33_6699;
+    let mut f = Fixture::new(&["800x600"]);
+    let x = X::connect(f.start_xwayland());
+    let opacity = x.atom("_NET_WM_WINDOW_OPACITY");
+    let set = |id: u32, value: u32| {
+        x.conn
+            .change_property32(PropMode::REPLACE, id, opacity, AtomEnum::CARDINAL, &[value])
+            .unwrap();
+        x.conn.flush().unwrap();
+    };
+    let id = x.window((0, 0), (400, 300), false);
+    x.no_decorations(id);
+    set(id, 0);
+    x.map(id);
+    assert!(f.pump_until(WAIT, mapped(id)));
+    let surface = x11_window(&f.state, id).unwrap().x11().unwrap().clone();
+    let center = |f: &mut Fixture| {
+        f.render();
+        let headless = f.state.backend.headless().unwrap();
+        headless.snapshot("HEADLESS-1").unwrap().pixel(400, 300)
+    };
+    assert_eq!(surface.opacity(), Some(0));
+    let ground = center(&mut f);
+    assert_ne!(ground, OPAQUE);
+
+    set(id, u32::MAX / 2);
+    assert!(f.pump_until(WAIT, |_| surface.opacity() == Some(u32::MAX / 2)));
+    let half = center(&mut f);
+    assert!(half != ground && half != OPAQUE, "half: {half:08x}");
+
+    x.conn.delete_property(id, opacity).unwrap();
+    x.conn.flush().unwrap();
+    assert!(f.pump_until(WAIT, |_| surface.opacity().is_none()), "deleted");
+    assert_eq!(center(&mut f), OPAQUE);
+}

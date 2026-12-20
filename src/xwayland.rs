@@ -50,7 +50,7 @@ use smithay::{
     },
     xwayland::{
         X11Surface, X11Wm, XWayland, XWaylandEvent, XwmHandler,
-        xwm::{Reorder, ResizeEdge as X11ResizeEdge, XwmId},
+        xwm::{Reorder, ResizeEdge as X11ResizeEdge, WmWindowProperty, XwmId},
     },
 };
 
@@ -349,6 +349,13 @@ impl XwmHandler for Reika {
     fn new_window(&mut self, _xwm: XwmId, _window: X11Surface) {}
 
     fn new_override_redirect_window(&mut self, _xwm: XwmId, _window: X11Surface) {}
+
+    fn property_notify(&mut self, _xwm: XwmId, _window: X11Surface, property: WmWindowProperty) {
+        // The only one that changes the picture without a commit.
+        if matches!(property, WmWindowProperty::Opacity) {
+            self.needs_redraw = true;
+        }
+    }
 
     fn map_window_request(&mut self, _xwm: XwmId, x: X11Surface) {
         if let Err(e) = x.set_mapped(true) {
