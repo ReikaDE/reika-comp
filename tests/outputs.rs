@@ -358,3 +358,60 @@ fn plugging_and_unplugging_reach_clients() {
     f.roundtrip(&mut c);
     assert_eq!(outputs(&c), 3);
 }
+
+/// Phase 2 exit test: both monitors went away at once, and the shell asked
+/// for a panel on the second just before it heard so. The panel got neither
+/// a size nor `closed`, and the shell waited for either all night.
+#[test]
+fn a_panel_for_an_output_that_just_went_away_is_closed() {
+    let mut f = Fixture::new(&["1920x1080", "1280x720"]);
+    let mut c = f.client();
+    let outputs = c.state.outputs.clone();
+    let panel = |c: &mut TestClient, output| {
+        c.layer_on(
+            Some(output),
+            Layer::Top,
+            Anchor::Bottom | Anchor::Left | Anchor::Right,
+            (0, 44),
+            44,
+            KeyboardInteractivity::None,
+        )
+    };
+
+    // One output is left: the panel does not go there unasked.
+    assert!(headless::remove_output(&mut f.state, "HEADLESS-1"));
+    let first = panel(&mut c, &outputs[0]);
+    f.roundtrip(&mut c);
+    assert!(c.state.layers[first.index].closed);
+    let other = panel(&mut c, &outputs[1]);
+    f.roundtrip(&mut c);
+    assert!(!c.state.layers[other.index].closed);
+    assert_eq!(c.state.layers[other.index].size, (1280, 44));
+
+    // None is left.
+    assert!(headless::remove_output(&mut f.state, "HEADLESS-2"));
+    let second = panel(&mut c, &outputs[1]);
+    f.roundtrip(&mut c);
+    assert!(c.state.layers[second.index].closed);
+    assert!(c.state.layers[other.index].closed);
+}
+
+/// The same for fullscreen: the window takes the output it is on instead.
+#[test]
+fn fullscreen_on_an_output_that_just_went_away_uses_another() {
+    let mut f = Fixture::new(&["1920x1080", "1280x720"]);
+    let mut c = f.client();
+    let gone = c.state.outputs[1].clone();
+    f.move_pointer(400.0, 400.0);
+    let w = mapped(&mut f, &mut c);
+    assert!(headless::remove_output(&mut f.state, "HEADLESS-2"));
+
+    w.toplevel.set_fullscreen(Some(&gone));
+    f.roundtrip(&mut c);
+    assert_eq!(c.last_configure(&w).size, (1920, 1080), "shown");
+
+    let new = c.toplevel(true);
+    new.toplevel.set_fullscreen(Some(&gone));
+    f.roundtrip(&mut c);
+    assert_eq!(c.last_configure(&new).size, (1920, 1080), "before it is shown");
+}

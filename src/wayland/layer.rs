@@ -41,12 +41,14 @@ impl WlrLayerShellHandler for Reika {
         layer: Layer,
         namespace: String,
     ) {
-        let output = wl_output
-            .as_ref()
-            .and_then(Output::from_resource)
-            .or_else(|| self.active_output());
+        // On an output that is gone, it would get neither a size nor the
+        // `closed` of `output_gone`: the client would wait forever.
+        let output = match &wl_output {
+            Some(named) => self.live_output(named),
+            None => self.active_output(),
+        };
         let Some(output) = output else {
-            tracing::warn!(namespace, "no output for a layer surface");
+            tracing::info!(namespace, "layer surface closed: no output for it");
             surface.send_close();
             return;
         };

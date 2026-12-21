@@ -848,11 +848,24 @@ impl TestClient {
         zone: i32,
         keyboard: zwlr_layer_surface_v1::KeyboardInteractivity,
     ) -> TestLayer {
+        self.layer_on(None, layer, anchor, size, zone, keyboard)
+    }
+
+    /// As `layer`, on an output the client names.
+    pub fn layer_on(
+        &mut self,
+        output: Option<&wl_output::WlOutput>,
+        layer: zwlr_layer_shell_v1::Layer,
+        anchor: zwlr_layer_surface_v1::Anchor,
+        size: (u32, u32),
+        zone: i32,
+        keyboard: zwlr_layer_surface_v1::KeyboardInteractivity,
+    ) -> TestLayer {
         let index = self.state.layers.len();
         self.state.layers.push(LayerEvents::default());
         let surface = self.state.compositor().create_surface(&self.qh, ());
         let shell = self.state.layer_shell.clone().expect("layer shell");
-        let layer_surface = shell.get_layer_surface(&surface, None, layer, "test".into(), &self.qh, index);
+        let layer_surface = shell.get_layer_surface(&surface, output, layer, "test".into(), &self.qh, index);
         layer_surface.set_size(size.0, size.1);
         layer_surface.set_anchor(anchor);
         layer_surface.set_exclusive_zone(zone);

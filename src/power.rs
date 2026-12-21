@@ -331,8 +331,7 @@ impl Dispatch2<ZwlrOutputPowerManagerV1, Reika> for ManagerData {
     ) {
         if let manager::Request::GetOutputPower { id, output } = request {
             let control = data_init.init(id, ControlData);
-            let output = Output::from_resource(&output);
-            match output.filter(|o| state.space.outputs().any(|other| other == o)) {
+            match state.live_output(&output) {
                 Some(output) => {
                     control.mode(state.power_mode(&output));
                     state.power.controls.push((control, output));

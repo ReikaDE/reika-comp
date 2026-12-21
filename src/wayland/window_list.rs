@@ -306,10 +306,7 @@ impl Reika {
             }
             Request::UnsetMaximized if shown && maximized => self.unmaximize(window),
             Request::SetFullscreen { output } if shown => {
-                let output = output
-                    .as_ref()
-                    .and_then(Output::from_resource)
-                    .filter(|o| self.space.outputs().any(|other| other == o));
+                let output = output.as_ref().and_then(|o| self.live_output(o));
                 let moves = output.is_some() && output != self.window_output(window);
                 if !fullscreen || moves {
                     self.fullscreen(window, output);

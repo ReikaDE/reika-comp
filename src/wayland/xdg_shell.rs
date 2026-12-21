@@ -4,7 +4,6 @@
 use smithay::{
     desktop::{PopupKind, find_popup_root_surface, get_popup_toplevel_coords},
     input::{Seat, pointer::GrabStartData},
-    output::Output,
     reexports::{
         wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_server::{
@@ -153,7 +152,7 @@ impl XdgShellHandler for Reika {
     }
 
     fn fullscreen_request(&mut self, surface: ToplevelSurface, output: Option<WlOutput>) {
-        let requested = output.as_ref().and_then(Output::from_resource);
+        let requested = output.as_ref().and_then(|o| self.live_output(o));
         match self.find_window(surface.wl_surface()) {
             Some(window) if !self.unmapped.contains(&window) => self.fullscreen(&window, requested),
             _ => {

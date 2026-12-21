@@ -60,6 +60,15 @@ impl Reika {
         self.output_at(self.seat.get_pointer().expect("pointer").current_location())
     }
 
+    /// The output a client names, unless it is gone: a request can cross with
+    /// the monitor going away.
+    pub fn live_output(
+        &self,
+        output: &smithay::reexports::wayland_server::protocol::wl_output::WlOutput,
+    ) -> Option<Output> {
+        Output::from_resource(output).filter(|o| self.space.outputs().any(|other| other == o))
+    }
+
     /// The output a window is mostly on; for a hidden one, where it will
     /// show again.
     pub fn window_output(&self, window: &ReikaWindow) -> Option<Output> {
@@ -255,8 +264,7 @@ impl Reika {
             // places the window, and keeps that frame's place and size to
             // go back to. X11 windows may span outputs (`x11_fullscreen`).
             let requested = t.with_pending_state(|s| s.fullscreen_output.clone());
-            let requested = requested.as_ref().and_then(Output::from_resource);
-            let on = requested.filter(|o| self.space.output_geometry(o).is_some());
+            let on = requested.and_then(|o| self.live_output(&o));
             self.fullscreen(&window, Some(on.unwrap_or_else(|| output.clone())));
         }
         // Not shown yet: nothing to animate from.
