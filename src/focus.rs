@@ -122,6 +122,17 @@ impl KeyboardTarget<Reika> for KeyboardFocus {
         each!(self, t => KeyboardTarget::key(t, seat, data, key, state, serial, time))
     }
 
+    fn key_repeat(
+        &self,
+        seat: &Seat<Reika>,
+        data: &mut Reika,
+        key: KeysymHandle<'_>,
+        serial: Serial,
+        time: InputTime,
+    ) {
+        each!(self, t => KeyboardTarget::key_repeat(t, seat, data, key, serial, time))
+    }
+
     fn modifiers(&self, seat: &Seat<Reika>, data: &mut Reika, modifiers: ModifiersState, serial: Serial) {
         each!(self, t => KeyboardTarget::modifiers(t, seat, data, modifiers, serial))
     }

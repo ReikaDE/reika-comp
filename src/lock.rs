@@ -467,6 +467,11 @@ impl SessionLockHandler for Reika {
         self.redraw_everything();
     }
 
+    /// A lock program that gives up before `locked` does not unlock: only
+    /// `unlock` does. `refresh_lock` sees that its lock is gone, and starts
+    /// the locker again.
+    fn lock_destroyed(&mut self, _lock: &ExtSessionLockV1) {}
+
     fn new_surface(&mut self, surface: LockSurface, output: WlOutput) {
         let Some(session) = &mut self.lock.session else {
             return;
