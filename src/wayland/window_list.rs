@@ -92,6 +92,8 @@ struct Extras {
     attention: Option<bool>,
     desktop: Option<u32>,
     icon: Option<String>,
+    /// It never changes.
+    identifier: bool,
 }
 
 /// A window as the lists show it.
@@ -107,6 +109,8 @@ struct View {
     desktop: u32,
     /// The icon theme name from `xdg-toplevel-icon`, or empty.
     icon: String,
+    /// The one of the ext list.
+    identifier: String,
 }
 
 pub struct ManagerGlobal;
@@ -215,6 +219,7 @@ impl Reika {
             attention,
             desktop: self.window_desk(window) as u32 + 1,
             icon: window.wl_surface().map(|s| icon_name(&s)).unwrap_or_default(),
+            identifier: listed.ext.identifier(),
         }
     }
 
@@ -233,6 +238,7 @@ impl Reika {
                 attention: None,
                 desktop: None,
                 icon: None,
+                identifier: false,
             });
         }
     }
@@ -256,7 +262,11 @@ impl Reika {
 
     /// The window of an `ext-foreign-toplevel-list-v1` handle.
     pub fn window_of(&self, handle: &ForeignToplevelHandle) -> Option<ReikaWindow> {
-        let id = handle.identifier();
+        self.window_named(&handle.identifier())
+    }
+
+    /// The window with an identifier (the ext list's).
+    pub fn window_named(&self, id: &str) -> Option<ReikaWindow> {
         let mut listed = self.window_lists.listed.iter();
         let id = listed.find(|l| l.ext.identifier() == id)?.id;
         self.listed_window(id)
@@ -456,6 +466,11 @@ impl Sent {
             if extras.icon.as_ref() != Some(&view.icon) {
                 extras.resource.icon(view.icon.clone());
                 extras.icon = Some(view.icon.clone());
+                changed = true;
+            }
+            if !extras.identifier && extras.resource.version() >= 3 {
+                extras.resource.identifier(view.identifier.clone());
+                extras.identifier = true;
                 changed = true;
             }
         }

@@ -117,13 +117,37 @@ pub fn texture_program(renderer: &mut GlesRenderer) -> Result<GlesTexProgram, Gl
     Ok(program)
 }
 
+/// The texture shader for previews, compiled once per EGL context.
+#[derive(Clone)]
+struct PreviewProgram(GlesTexProgram);
+
+fn preview_program(renderer: &mut GlesRenderer) -> Result<GlesTexProgram, GlesError> {
+    if let Some(p) = renderer.egl_context().user_data().get::<PreviewProgram>() {
+        return Ok(p.0.clone());
+    }
+    let source = with_stages(include_str!("preview.frag"));
+    let mut uniforms = stage_uniforms().to_vec();
+    uniforms.push(UniformName::new("u_taps", UniformType::_1f));
+    let program = renderer.compile_custom_texture_shader(source, &uniforms)?;
+    renderer
+        .egl_context()
+        .user_data()
+        .insert_if_missing(|| PreviewProgram(program.clone()));
+    Ok(program)
+}
+
+/// The most samples per axis `preview.frag` takes.
+const MOST_TAPS: f64 = 8.0;
+
 /// A textured element and the description of what it shows.
 #[derive(Debug)]
 pub struct ColorElement<E> {
     inner: E,
     conversion: Conversion,
-    /// Set when a conversion is needed.
+    /// Set when a conversion is needed, or it is drawn much smaller.
     program: Option<GlesTexProgram>,
+    /// Samples per axis for each pixel, with the preview shader.
+    taps: Option<f32>,
 }
 
 impl<E> ColorElement<E> {
@@ -150,7 +174,35 @@ impl<E> ColorElement<E> {
             inner,
             conversion,
             program,
+            taps: None,
         }
+    }
+
+    /// Like `new`, for an element drawn at `scale` of its size: made
+    /// smaller by more than half, every pixel averages all it covers.
+    /// (Linear filtering alone looks at four, so text flickers and breaks.)
+    pub fn reduced(
+        renderer: &mut GlesRenderer,
+        inner: E,
+        description: Description,
+        blending: Description,
+        scale: f64,
+    ) -> ColorElement<E> {
+        let taps = (0.5 / scale).ceil().clamp(1.0, MOST_TAPS);
+        if taps > 1.0 {
+            match preview_program(renderer) {
+                Ok(program) => {
+                    return ColorElement {
+                        inner,
+                        conversion: Conversion::new(description, blending),
+                        program: Some(program),
+                        taps: Some(taps as f32),
+                    };
+                }
+                Err(e) => tracing::warn!("preview shader: {e:?}; drawn without it"),
+            }
+        }
+        ColorElement::new(renderer, inner, description, blending)
     }
 
     pub fn conversion(&self) -> &Conversion {
@@ -221,7 +273,9 @@ impl<E: RenderElement<GlesRenderer>> RenderElement<GlesRenderer> for ColorElemen
         let Some(program) = &self.program else {
             return self.inner.draw(frame, src, dst, damage, opaque_regions, cache);
         };
-        frame.override_default_tex_program(program.clone(), self.conversion.uniforms());
+        let mut uniforms = self.conversion.uniforms();
+        uniforms.extend(self.taps.map(|taps| Uniform::new("u_taps", taps)));
+        frame.override_default_tex_program(program.clone(), uniforms);
         let result = self.inner.draw(frame, src, dst, damage, opaque_regions, cache);
         frame.clear_tex_program_override();
         result

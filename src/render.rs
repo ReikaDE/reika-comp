@@ -8,17 +8,19 @@ use std::time::Duration;
 use smithay::{
     backend::renderer::{
         element::{
-            AsRenderElements, Kind,
+            AsRenderElements, Element, Kind,
             solid::SolidColorRenderElement,
             surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
+            utils::{CropRenderElement, RescaleRenderElement},
         },
         gles::GlesRenderer,
     },
-    desktop::{layer_map_for_output, utils::send_frames_surface_tree},
+    desktop::{PopupManager, layer_map_for_output, utils::send_frames_surface_tree},
     input::pointer::{CursorImageStatus, CursorImageSurfaceData},
     output::Output,
+    reexports::wayland_server::protocol::wl_surface::WlSurface,
     render_elements,
-    utils::{Logical, Physical, Point, Scale},
+    utils::{Logical, Physical, Point, Scale, Size},
     wayland::compositor::with_states,
 };
 
@@ -40,6 +42,8 @@ render_elements! {
     // Its color is converted before it is made.
     Solid = SolidColorRenderElement,
     Surface = ColorElement<WaylandSurfaceRenderElement<GlesRenderer>>,
+    // A window's surface, small, on a surface of the shell.
+    Preview = ColorElement<CropRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>>>,
 }
 
 /// Width of the edge around an output whose lock program died, logical pixels.
@@ -222,16 +226,121 @@ pub fn scene(
                         continue;
                     };
                     let loc = geo.loc.to_physical_precise_round(scale);
-                    let rendered = AsRenderElements::<GlesRenderer>::render_elements::<
-                        WaylandSurfaceRenderElement<GlesRenderer>,
-                    >(surface, renderer, loc, Scale::from(scale), 1.0);
-                    let descriptions = color::tree_descriptions(with_popups(surface.wl_surface()));
-                    elements.extend(surfaces(renderer, rendered, &descriptions, blending));
+                    elements.extend(layer_elements(
+                        state,
+                        renderer,
+                        surface.wl_surface(),
+                        loc,
+                        scale,
+                        blending,
+                    ));
                 }
             }
         }
     }
     elements
+}
+
+/// A layer surface at `at`, front to back: its popups, then itself, each
+/// under the previews it hosts.
+fn layer_elements(
+    state: &Reika,
+    renderer: &mut GlesRenderer,
+    layer: &WlSurface,
+    at: Point<i32, Physical>,
+    scale: f64,
+    blending: Description,
+) -> Vec<OutputRenderElement> {
+    let mut hosts = Vec::new();
+    for (popup, offset) in PopupManager::popups_for_surface(layer) {
+        let offset = (offset - popup.geometry().loc).to_f64().to_physical(scale);
+        hosts.push((popup.wl_surface().clone(), at + offset.to_i32_round()));
+    }
+    hosts.push((layer.clone(), at));
+    let mut elements = Vec::new();
+    for (host, at) in hosts {
+        elements.extend(preview_elements(state, renderer, &host, at, scale, blending));
+        elements.extend(surface_tree(
+            renderer,
+            &host,
+            at,
+            scale,
+            Kind::Unspecified,
+            blending,
+        ));
+    }
+    elements
+}
+
+/// The previews on a host surface whose origin is at `at`, front to back.
+fn preview_elements(
+    state: &Reika,
+    renderer: &mut GlesRenderer,
+    host: &WlSurface,
+    at: Point<i32, Physical>,
+    scale: f64,
+    blending: Description,
+) -> Vec<OutputRenderElement> {
+    let mut elements = Vec::new();
+    for (window, placement) in state.previews.on(host) {
+        let Some(surface) = window.wl_surface() else {
+            continue;
+        };
+        let content = window.client_geometry();
+        let size: Size<i32, Physical> = content.size.to_physical_precise_round(scale);
+        let Some(fitted) = placement.fit(content.size) else {
+            continue;
+        };
+        let fitted = pixels(fitted, at, scale);
+        let factor = Scale {
+            x: f64::from(fitted.size.w) / f64::from(size.w),
+            y: f64::from(fitted.size.h) / f64::from(size.h),
+        };
+        let descriptions = color::tree_descriptions([surface.clone()]);
+        let origin = fitted.loc - content.loc.to_physical_precise_round(scale);
+        // One piece for each rectangle of the visible region.
+        let pieces = match &placement.visible {
+            None => vec![fitted],
+            Some(rects) => rects
+                .iter()
+                .filter_map(|r| pixels(r.to_f64(), at, scale).intersection(fitted))
+                .collect(),
+        };
+        for piece in pieces {
+            let tree: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+                render_elements_from_surface_tree(renderer, &surface, origin, scale, 1.0, Kind::Unspecified);
+            for element in tree {
+                let description = descriptions
+                    .iter()
+                    .find(|(id, _)| id == element.id())
+                    .map_or(Description::SRGB, |(_, d)| *d);
+                let small = RescaleRenderElement::from_element(element, fitted.loc, factor);
+                let Some(cut) = CropRenderElement::from_element(small, scale, piece) else {
+                    continue;
+                };
+                let reduction = factor.x.min(factor.y);
+                elements.push(OutputRenderElement::Preview(ColorElement::reduced(
+                    renderer,
+                    cut,
+                    description,
+                    blending,
+                    reduction,
+                )));
+            }
+        }
+    }
+    elements
+}
+
+/// A rectangle of a surface at `at` in device pixels, with every edge
+/// rounded, so neighbors still touch. At least one pixel in size.
+fn pixels(rect: Rectangle<f64, Logical>, at: Point<i32, Physical>, scale: f64) -> Rectangle<i32, Physical> {
+    let start: Point<i32, Physical> = rect.loc.to_physical(scale).to_i32_round();
+    let end: Point<i32, Physical> = (rect.loc + rect.size.to_point())
+        .to_physical(scale)
+        .to_i32_round();
+    let size = ((end.x - start.x).max(1), (end.y - start.y).max(1));
+    Rectangle::new(at + start, size.into())
 }
 
 /// The cursor with its hotspot at `at`.
@@ -493,6 +602,12 @@ pub fn send_frames(state: &Reika, output: &Output) {
     // draws once and stops).
     for layer in layer_map_for_output(output).layers() {
         layer.send_frame(output, time, throttle, |_, _| Some(output.clone()));
+    }
+    // Windows that are shown nowhere but in a preview go on drawing for it.
+    for window in state.only_previewed(output) {
+        window
+            .0
+            .send_frame(output, time, throttle, |_, _| Some(output.clone()));
     }
     if let Some(popup) = state.im_popup.as_ref().filter(|p| p.alive())
         && let (Some(loc), Some(geo)) = (state.im_popup_location(), state.space.output_geometry(output))

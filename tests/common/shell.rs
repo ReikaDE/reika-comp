@@ -30,12 +30,13 @@ pub struct Extras {
     pub attention: Option<bool>,
     pub desktop: Option<u32>,
     pub icon: Option<String>,
+    pub identifier: Option<String>,
     pub log: Vec<String>,
 }
 
 impl TestClient {
     pub fn shell(&mut self) -> ReikaShellManagerV1 {
-        self.bind_global("reika_shell_manager_v1", 2, ())
+        self.bind_global("reika_shell_manager_v1", 3, ())
     }
 
     /// Asks for the extras of the window list's handle for `title`.
@@ -49,6 +50,7 @@ impl TestClient {
             attention: None,
             desktop: None,
             icon: None,
+            identifier: None,
             log: Vec::new(),
         });
         window
@@ -109,6 +111,10 @@ impl Dispatch<ReikaShellWindowV1, ()> for ClientState {
             reika_shell_window_v1::Event::Icon { name } => {
                 extras.icon = Some(name.clone());
                 format!("icon {name}")
+            }
+            reika_shell_window_v1::Event::Identifier { identifier } => {
+                extras.identifier = Some(identifier);
+                "identifier".into()
             }
             other => panic!("unexpected {other:?}"),
         });

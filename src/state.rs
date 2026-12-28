@@ -81,6 +81,7 @@ pub struct Reika {
     pub workspaces: crate::wayland::workspace::WorkspaceState,
     pub window_lists: crate::wayland::window_list::WindowListState,
     pub shell: crate::wayland::shell::ShellState,
+    pub previews: crate::wayland::preview::PreviewState,
     pub lock: crate::lock::LockState,
     pub session: crate::session::SessionLink,
     pub idle: crate::idle::IdleState,
@@ -342,6 +343,7 @@ impl Reika {
             workspaces: crate::wayland::workspace::WorkspaceState::new(&dh_for_xwayland),
             window_lists: crate::wayland::window_list::WindowListState::new(&dh_for_xwayland),
             shell: crate::wayland::shell::ShellState::new(&dh_for_xwayland),
+            previews: crate::wayland::preview::PreviewState::new(&dh_for_xwayland),
             lock: crate::lock::LockState::new(&dh_for_xwayland),
             session: Default::default(),
             idle,
@@ -470,6 +472,7 @@ impl Reika {
         self.refresh_shell();
         self.refresh_screens_buttons();
         self.refresh_window_lists();
+        self.refresh_previews();
         if self.needs_redraw {
             self.update_surface_scales();
         }

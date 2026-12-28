@@ -7,6 +7,7 @@
 //! (attention, desktop, icon), on top of the `wlr-foreign-toplevel` handles
 //! (`window_list.rs` sends those with each handle's `done`). Version 2:
 //! the shell moves windows to another desktop (a task button's menu).
+//! Version 3: windows have their identifier (`wayland::preview`).
 //!
 //! Only clients with the `windows` privilege see it, as the window lists.
 
@@ -39,7 +40,7 @@ pub struct WindowData;
 
 impl ShellState {
     pub fn new(dh: &DisplayHandle) -> ShellState {
-        dh.create_global::<Reika, ReikaShellManagerV1, _>(2, ShellGlobal);
+        dh.create_global::<Reika, ReikaShellManagerV1, _>(3, ShellGlobal);
         ShellState::default()
     }
 }

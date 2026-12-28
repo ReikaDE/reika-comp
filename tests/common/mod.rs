@@ -13,6 +13,7 @@ pub mod dragging;
 pub mod lock;
 pub mod power;
 pub mod presentation;
+pub mod preview;
 pub mod shell;
 pub mod taskbar;
 
@@ -541,6 +542,7 @@ pub struct ClientState {
     pub clipboard: clipboard::ClipboardEvents,
     pub drags: dragging::DragEvents,
     pub shell: shell::ShellEvents,
+    pub previews: Vec<preview::PreviewEvents>,
     /// `xdg-foreign`: handles received, and how many imports have ended.
     pub foreign_handles: Vec<String>,
     pub foreign_ended: u32,

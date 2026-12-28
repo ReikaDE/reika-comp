@@ -10,6 +10,7 @@ pub mod display_extras;
 mod input_method;
 mod layer;
 pub mod output_management;
+pub mod preview;
 mod seat;
 pub mod shell;
 pub mod tearing;
