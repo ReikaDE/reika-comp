@@ -435,8 +435,8 @@ fn a_lock_from_the_session_is_answered_once_every_output_shows_it() {
 
     // A dead locker leaves it locked, which counts.
     drop(locker);
-    settle(&mut f);
-    assert!(f.state.lock_abandoned());
+    // A program that another test starts can hold the connection a moment.
+    assert!(f.pump_until(WAIT, |s| s.lock_abandoned()));
     ask(&mut f, &session, Request::Lock { id: 3 });
     assert_eq!(session.all(), [Event::Locked { id: 3 }]);
     drop(surfaces);
@@ -685,6 +685,27 @@ impl Drop for Running {
     }
 }
 
+/// The program gets `fd` as its descriptor 9. `fd` must stay open until it
+/// is started.
+fn pass_as_9(command: &mut Command, fd: std::os::fd::RawFd) {
+    // Safety: only system calls, which are allowed after a fork.
+    unsafe {
+        command.pre_exec(move || {
+            let done = match fd {
+                // dup2 onto itself changes nothing, so the descriptor
+                // would keep close-on-exec and be gone in the compositor.
+                9 => libc::fcntl(9, libc::F_SETFD, 0),
+                fd => libc::dup2(fd, 9),
+            };
+            if done < 0 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        })
+    };
+}
+
 impl Running {
     /// Runs the compositor with `fd` open as descriptor 9 (if any), and
     /// with a program that writes down its environment and descriptors.
@@ -709,24 +730,9 @@ impl Running {
             .env(session::VARIABLE, variable)
             .stdout(Stdio::null())
             .stderr(fs::File::create(dir.path().join("log")).unwrap());
-        let fd = fd.map(|fd| fd.as_raw_fd());
-        // Safety: only system calls, which are allowed after a fork.
-        unsafe {
-            command.pre_exec(move || {
-                let done = match fd {
-                    // dup2 onto itself changes nothing, so the descriptor
-                    // would keep close-on-exec and be gone in the compositor.
-                    Some(9) => libc::fcntl(9, libc::F_SETFD, 0),
-                    Some(fd) => libc::dup2(fd, 9),
-                    None => 0,
-                };
-                if done < 0 {
-                    Err(io::Error::last_os_error())
-                } else {
-                    Ok(())
-                }
-            })
-        };
+        if let Some(fd) = fd {
+            pass_as_9(&mut command, fd.as_raw_fd());
+        }
         Running(command.spawn().unwrap(), dir)
     }
 
@@ -872,21 +878,19 @@ fn programs_get_scopes_in_a_session() {
             .stderr(fs::File::create(dir.path().join("log")).unwrap());
         if in_session {
             command.env(session::VARIABLE, "9");
-            let fd = theirs.as_raw_fd();
-            // Safety: only a system call, which is allowed after a fork.
-            unsafe {
-                command.pre_exec(move || match libc::dup2(fd, 9) {
-                    -1 => Err(io::Error::last_os_error()),
-                    _ => Ok(()),
-                })
-            };
+            pass_as_9(&mut command, theirs.as_raw_fd());
         }
         let running = Running(command.spawn().unwrap(), dir);
         running.wait_for("the programs", |r| {
             r.read("program") == "a  b\n" && r.1.path().join("direct").exists()
         });
         let expected = if in_session && works { "run --\n" } else { "" };
-        assert_eq!(running.read("wrapped"), expected, "{in_session} {works}");
+        assert_eq!(
+            running.read("wrapped"),
+            expected,
+            "{in_session} {works}: {}",
+            running.read("log")
+        );
         drop((ours, theirs));
     }
 }
