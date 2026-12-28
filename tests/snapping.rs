@@ -270,6 +270,89 @@ fn gaps_come_from_the_settings() {
 }
 
 #[test]
+fn a_window_snaps_to_any_part_of_the_screen() {
+    let (mut f, _dir) = with_settings(
+        r#"
+[bindings]
+"Meta+Right" = "snap 1/3 0 1/3 1"
+"Meta+Up" = "snap 0.6 0.5 0.4 0.5"
+
+[[rules]]
+app-id = "third"
+snap = "2/3 0 1/3 1"
+"#,
+    );
+    let mut c = f.client();
+    let w = mapped(&mut f, &mut c, "a");
+    let window = f.window(&w);
+    let floating = frame(&f, &window);
+
+    // The middle third: neighbors on both sides.
+    keys(&mut f, &[KEY_LEFTMETA, KEY_RIGHT]);
+    f.roundtrip(&mut c);
+    let conf = c.last_configure(&w);
+    assert!(conf.has(State::TiledTop) && conf.has(State::TiledBottom));
+    assert!(!conf.has(State::TiledLeft) && !conf.has(State::TiledRight));
+    follow(&mut f, &mut c, &w);
+    let middle = frame(&f, &window);
+    assert_eq!(middle, Rectangle::new((645, 8).into(), (629, 1064).into()));
+
+    // A rule puts another one beside it, one gap away.
+    let third = mapped(&mut f, &mut c, "third");
+    follow(&mut f, &mut c, &third);
+    let right = frame(&f, &f.window(&third));
+    assert_eq!(right.loc.x, middle.loc.x + middle.size.w + 8);
+    assert_eq!(right.loc.x + right.size.w, 1920 - 8);
+
+    // From tile to tile, then back to where it was before the first.
+    f.state
+        .focus_window(Some(&window), smithay::utils::SERIAL_COUNTER.next_serial());
+    keys(&mut f, &[KEY_LEFTMETA, KEY_UP]);
+    f.roundtrip(&mut c);
+    assert!(!c.last_configure(&w).has(State::TiledTop));
+    follow(&mut f, &mut c, &w);
+    assert_eq!(
+        frame(&f, &window),
+        Rectangle::new((1155, 544).into(), (757, 528).into())
+    );
+    keys(&mut f, &[KEY_LEFTMETA, KEY_DOWN]);
+    f.roundtrip(&mut c);
+    assert!(!c.last_configure(&w).has(State::TiledRight));
+    follow(&mut f, &mut c, &w);
+    assert_eq!(frame(&f, &window), floating);
+}
+
+#[test]
+fn a_part_of_the_screen_goes_along_to_another_one() {
+    let mut f = Fixture::new(&["1920x1080", "1280x800"]);
+    let mut c = f.client();
+    let w = mapped(&mut f, &mut c, "a");
+    let window = f.window(&w);
+    let floating = frame(&f, &window);
+    let first = f.state.space.outputs().next().unwrap().clone();
+    f.state
+        .snap_window(&window, "2/3 0 1/3 1".parse().unwrap(), Some(first));
+    f.roundtrip(&mut c);
+    follow(&mut f, &mut c, &w);
+    assert_eq!(
+        frame(&f, &window),
+        Rectangle::new((1282, 8).into(), (630, 1064).into())
+    );
+
+    // The same third of the smaller screen.
+    f.state.move_to_screen(&window, true);
+    f.roundtrip(&mut c);
+    follow(&mut f, &mut c, &w);
+    let there = frame(&f, &window);
+    assert_eq!(there, Rectangle::new((1920 + 856, 8).into(), (416, 784).into()));
+
+    f.state.restore_window(&window);
+    f.roundtrip(&mut c);
+    follow(&mut f, &mut c, &w);
+    assert_eq!(frame(&f, &window).size, floating.size);
+}
+
+#[test]
 fn window_rules_place_size_and_send_windows() {
     let (mut f, _dir) = with_settings(
         r#"

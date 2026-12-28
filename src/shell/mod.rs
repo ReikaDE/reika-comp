@@ -32,7 +32,7 @@ use smithay::{
 pub(crate) use desktops::dismiss_popups;
 pub use desktops::{Desk, MAX_DESKS, Slide};
 pub use homes::{Home, Layout};
-pub use snap::{Snap, Zone};
+pub use snap::{Part, Snap, Zone};
 pub use stack::{Hit, Slot, root_of};
 pub use switcher::Switcher;
 pub use window::{
@@ -774,7 +774,7 @@ impl Reika {
         // It may still be fullscreen, and have its frame only after that.
         let extra = frame_extra(window.has_frame_otherwise(), window.titlebar_height());
         window.data().snap = None;
-        snap::set_tiled(window, &[]);
+        snap::set_tiled(window, None);
         window.set_pending_state(xdg_toplevel::State::Maximized, true);
         window.set_pending_state(xdg_toplevel::State::Fullscreen, false);
         window.set_pending_size(Some((area.size.w - extra.w, area.size.h - extra.h).into()));

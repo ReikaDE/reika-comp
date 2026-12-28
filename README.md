@@ -51,7 +51,8 @@ Phase 1, milestones 1 (nested window manager), 2 (clients), and 3
   other desktops keep their place and stacking; activating one shows its
   desktop; `ext-workspace-v1` for pagers such as Waybar's `ext/workspaces`
 - snapping: drag to a screen edge for a half, a corner for a quarter, the top
-  for maximized, with a preview; Meta+arrows; 8 px gaps; tiled states for
+  for maximized, with a preview; Meta+arrows; any other part of the screen, such
+  as a third, by a key or a window rule; 8 px gaps; tiled states for
   client-drawn decorations; dragging a snapped window out restores its size
 - window rules by app ID and title (desktop, position, size, maximized,
   fullscreen, snapped), applied when a window first shows
