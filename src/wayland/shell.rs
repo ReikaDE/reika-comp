@@ -2,13 +2,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `reika_shell_v1` (from `reika-protocols`): what Reika's shell needs from
-//! the compositor. The launcher request (the `launcher` action), the
-//! primary screen, and per window what the window lists leave out
+//! the compositor. The requests for the launcher and the overview (the
+//! actions of those names), the primary screen, and per window what the window lists leave out
 //! (attention, desktop, icon), on top of the `wlr-foreign-toplevel` handles
 //! (`window_list.rs` sends those with each handle's `done`). Version 2:
 //! the shell moves windows to another desktop (a task button's menu).
 //! Version 3: windows have their identifier (`wayland::preview`).
 //! Version 4: a shell shows the window switcher (`shell::switcher`).
+//! Version 5: the overview, and where windows are.
 //!
 //! Only clients with the `windows` privilege see it, as the window lists.
 
@@ -48,7 +49,7 @@ pub struct SwitcherData;
 
 impl ShellState {
     pub fn new(dh: &DisplayHandle) -> ShellState {
-        dh.create_global::<Reika, ReikaShellManagerV1, _>(4, ShellGlobal);
+        dh.create_global::<Reika, ReikaShellManagerV1, _>(5, ShellGlobal);
         ShellState::default()
     }
 
@@ -83,6 +84,22 @@ impl Reika {
             self.spawn_program(command);
         } else {
             tracing::info!("launcher: no shell, and no other launcher set");
+        }
+    }
+
+    /// The `overview` action: tells every shell, on the pointer's screen.
+    pub fn ask_for_overview(&mut self) {
+        let output = self.active_output().map(|o| o.name()).unwrap_or_default();
+        let managers = self.shell.managers.iter();
+        let mut told = false;
+        for manager in managers.filter(|m| m.is_alive() && m.version() >= 5) {
+            manager.overview(output.clone());
+            told = true;
+        }
+        if told {
+            tracing::debug!(output, "overview");
+        } else {
+            tracing::info!("overview: no shell that has one");
         }
     }
 

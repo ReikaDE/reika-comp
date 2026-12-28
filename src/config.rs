@@ -290,6 +290,8 @@ pub enum Action {
     /// Asks the shell for the launcher; without a shell, runs the command,
     /// if there is one.
     Launcher(Option<String>),
+    /// Asks the shell for the overview of the desktops and their windows.
+    Overview,
     /// The same, also while the session is locked.
     SpawnLocked(String),
     /// Run the locker.
@@ -362,6 +364,7 @@ impl std::str::FromStr for Action {
                     _ => Err("move-to-screen needs left or right".into()),
                 };
             }
+            "overview" => Action::Overview,
             "launcher" => return Ok(Action::Launcher((!arg.is_empty()).then(|| arg.to_string()))),
             "spawn" | "spawn-locked" if arg.is_empty() => return Err(format!("{name} needs a command")),
             "spawn" => return Ok(Action::Spawn(arg.to_string())),
@@ -774,6 +777,11 @@ mod tests {
             })
         );
         assert_eq!(b.get(alt, Keysym::F4), Some(&Action::Close));
+        let meta = Mods {
+            meta: true,
+            ..Default::default()
+        };
+        assert_eq!(b.get(meta, Keysym::w), Some(&Action::Overview));
         // A tap of Meta asks the shell for the launcher.
         assert_eq!(b.meta_tap, Some(Action::Launcher(None)));
         // The power key asks the shell for its power prompt, but not while locked.

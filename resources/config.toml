@@ -240,6 +240,9 @@ locker = "if [ -x /usr/lib/reika-shell/reika-lock ]; then exec /usr/lib/reika-sh
 #   launcher [COMMAND]            Open or close Reika's launcher, on the
 #                                 screen with the pointer. Without Reika's
 #                                 shell, run COMMAND instead, if given
+#   overview                      Open or close the shell's overview of the
+#                                 desktops and their windows, on the screen
+#                                 with the pointer
 #   move-to-screen left, move-to-screen right
 #                                 Move the focused window to the next screen
 #                                 that way (around at the end), keeping its
@@ -271,6 +274,7 @@ locker = "if [ -x /usr/lib/reika-shell/reika-lock ]; then exec /usr/lib/reika-sh
 "Meta+Down" = "restore"
 "Meta+Shift+Left" = "move-to-screen left"
 "Meta+Shift+Right" = "move-to-screen right"
+"Meta+W" = "overview"
 "Ctrl+Alt+Left" = "desktop-previous"
 "Ctrl+Alt+Right" = "desktop-next"
 # Not Ctrl+Alt+Shift: with the common xkb option grp:alt_shift_toggle,

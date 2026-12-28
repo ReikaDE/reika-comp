@@ -18,6 +18,8 @@ use super::{ClientState, TestClient};
 pub struct ShellEvents {
     /// `launcher` events: the output named.
     pub launcher: Vec<String>,
+    /// `overview` events: the output named.
+    pub overview: Vec<String>,
     /// `primary_output` events, in order.
     pub primary: Vec<String>,
     pub windows: Vec<Extras>,
@@ -36,6 +38,14 @@ pub struct Switch {
     pub selected: String,
 }
 
+/// A `place` event.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Place {
+    pub output: String,
+    pub frame: (i32, i32, i32, i32),
+    pub screen: (i32, i32),
+}
+
 /// One `reika_shell_window_v1`, with the latest of each event.
 #[derive(Debug, Clone)]
 pub struct Extras {
@@ -45,12 +55,13 @@ pub struct Extras {
     pub desktop: Option<u32>,
     pub icon: Option<String>,
     pub identifier: Option<String>,
+    pub place: Option<Place>,
     pub log: Vec<String>,
 }
 
 impl TestClient {
     pub fn shell(&mut self) -> ReikaShellManagerV1 {
-        self.bind_global("reika_shell_manager_v1", 4, ())
+        self.bind_global("reika_shell_manager_v1", 5, ())
     }
 
     /// Asks for the extras of the window list's handle for `title`.
@@ -65,6 +76,7 @@ impl TestClient {
             desktop: None,
             icon: None,
             identifier: None,
+            place: None,
             log: Vec::new(),
         });
         window
@@ -92,6 +104,7 @@ impl Dispatch<ReikaShellManagerV1, ()> for ClientState {
     ) {
         match event {
             reika_shell_manager_v1::Event::Launcher { output } => state.shell.launcher.push(output),
+            reika_shell_manager_v1::Event::Overview { output } => state.shell.overview.push(output),
             reika_shell_manager_v1::Event::PrimaryOutput { output } => state.shell.primary.push(output),
             other => panic!("unexpected {other:?}"),
         }
@@ -129,6 +142,22 @@ impl Dispatch<ReikaShellWindowV1, ()> for ClientState {
             reika_shell_window_v1::Event::Identifier { identifier } => {
                 extras.identifier = Some(identifier);
                 "identifier".into()
+            }
+            reika_shell_window_v1::Event::Place {
+                output,
+                x,
+                y,
+                width,
+                height,
+                output_width,
+                output_height,
+            } => {
+                extras.place = Some(Place {
+                    output,
+                    frame: (x, y, width, height),
+                    screen: (output_width, output_height),
+                });
+                "place".into()
             }
             other => panic!("unexpected {other:?}"),
         });

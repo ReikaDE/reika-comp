@@ -23,7 +23,7 @@ use smithay::{
             Client, DataInit, DisplayHandle, New, Resource, backend::ClientId, protocol::wl_output::WlOutput,
         },
     },
-    utils::{IsAlive, Rectangle},
+    utils::{IsAlive, Logical, Rectangle, Size},
     wayland::{
         Dispatch2, GlobalDispatch2,
         foreign_toplevel_list::{
@@ -94,6 +94,15 @@ struct Extras {
     icon: Option<String>,
     /// It never changes.
     identifier: bool,
+    place: Option<Place>,
+}
+
+/// Where a window's frame is on its output.
+#[derive(Debug, Clone, PartialEq)]
+struct Place {
+    output: String,
+    frame: Rectangle<i32, Logical>,
+    screen: Size<i32, Logical>,
 }
 
 /// A window as the lists show it.
@@ -111,6 +120,11 @@ struct View {
     icon: String,
     /// The one of the ext list.
     identifier: String,
+    /// `None` while minimized, and with no output.
+    place: Option<Place>,
+    /// Something is dragged: a place that is known can wait, or a window
+    /// that is moved would send one each frame.
+    dragging: bool,
 }
 
 pub struct ManagerGlobal;
@@ -220,7 +234,29 @@ impl Reika {
             desktop: self.window_desk(window) as u32 + 1,
             icon: window.wl_surface().map(|s| icon_name(&s)).unwrap_or_default(),
             identifier: listed.ext.identifier(),
+            place: self.window_place(window),
+            dragging: self.is_dragging(),
         }
+    }
+
+    fn window_place(&self, window: &ReikaWindow) -> Option<Place> {
+        if self.minimized.contains(window) {
+            return None;
+        }
+        let output = self.window_output(window)?;
+        let screen = self.space.output_geometry(&output)?;
+        let loc = self.window_location(window)? - screen.loc;
+        Some(Place {
+            output: output.name(),
+            frame: Rectangle::new(loc, window.coming_size()),
+            screen: screen.size,
+        })
+    }
+
+    /// Whether a button is held or something is dragged.
+    fn is_dragging(&self) -> bool {
+        self.seat.get_pointer().is_some_and(|p| p.is_grabbed())
+            || self.seat.get_touch().is_some_and(|t| t.is_grabbed())
     }
 
     /// A `reika_shell_window_v1` for a handle: its events go out with the
@@ -239,6 +275,7 @@ impl Reika {
                 desktop: None,
                 icon: None,
                 identifier: false,
+                place: None,
             });
         }
     }
@@ -478,6 +515,20 @@ impl Sent {
             if !extras.identifier && extras.resource.version() >= 3 {
                 extras.resource.identifier(view.identifier.clone());
                 extras.identifier = true;
+                changed = true;
+            }
+            if let Some(place) = &view.place
+                && extras.place.as_ref() != Some(place)
+                && (extras.place.is_none() || !view.dragging)
+                && extras.resource.version() >= 5
+            {
+                let Rectangle { loc, size } = place.frame;
+                let screen = place.screen;
+                let output = place.output.clone();
+                extras
+                    .resource
+                    .place(output, loc.x, loc.y, size.w, size.h, screen.w, screen.h);
+                extras.place = Some(place.clone());
                 changed = true;
             }
         }

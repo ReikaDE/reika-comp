@@ -6,14 +6,17 @@
 
 mod common;
 
-use common::*;
+use common::{shell::Place, *};
 use reika_comp::{
     config::{Action, Mods},
     outputs::OutputRule,
     privilege::{Group, Trust},
     shell::FramePart,
 };
-use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State as Xdg;
+use smithay::{
+    backend::input::{ButtonState, InputTime, KeyState},
+    reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State as Xdg,
+};
 use wayland_client::{Connection, Dispatch, QueueHandle};
 use wayland_protocols::xdg::toplevel_icon::v1::client::{
     xdg_toplevel_icon_manager_v1::{self, XdgToplevelIconManagerV1},
@@ -91,6 +94,86 @@ fn the_launcher_goes_to_the_shell_on_the_pointers_screen() {
         "launcher fuzzel --dmenu".parse::<Action>(),
         Ok(Action::Launcher(Some("fuzzel --dmenu".into())))
     );
+}
+
+#[test]
+fn the_overview_goes_to_the_shell_on_the_pointers_screen() {
+    let mut f = Fixture::new(&["1280x800", "1920x1080"]);
+    // No shell yet: nothing happens.
+    f.state.run_action(Action::Overview, Mods::default());
+    let (mut bar, _shell) = shell(&mut f);
+    f.move_pointer(1500.0, 100.0);
+    // Meta+W, as the built-in settings have it.
+    f.key(125 + 8, KeyState::Pressed);
+    f.tap(17 + 8);
+    f.key(125 + 8, KeyState::Released);
+    f.roundtrip(&mut bar);
+    assert_eq!(bar.state.shell.overview, [TWO]);
+    assert!(bar.state.shell.launcher.is_empty(), "not a tap of Meta");
+}
+
+#[test]
+fn windows_have_their_place_on_their_screen() {
+    let mut f = Fixture::new(&["1280x800", "1920x1080"]);
+    f.state.set_desktops(2, &[]);
+    let mut c = f.client();
+    let w = window(&mut f, &mut c, "one");
+    let sw = f.window(&w);
+    f.state.place(&sw, (1380, 60).into());
+    let (mut bar, shell) = shell(&mut f);
+    bar.shell_window(&shell, "one");
+    bar.clear_window_logs();
+    sync(&mut f, &mut bar);
+    let size = f.state.space.element_geometry(&sw).unwrap().size;
+    let at = |x, y| {
+        Some(Place {
+            output: TWO.into(),
+            frame: (x, y, size.w, size.h),
+            screen: (1920, 1080),
+        })
+    };
+    assert_eq!(bar.extras("one").place, at(100, 60));
+    assert_eq!(bar.wlr("one").log, ["done"], "applied with the handle's done");
+
+    // On a desktop that is not shown, it keeps its place.
+    f.state.move_to_desktop(&sw, 1);
+    sync(&mut f, &mut bar);
+    f.state.set_window_location(&sw, (1400, 60).into());
+    sync(&mut f, &mut bar);
+    assert_eq!(bar.extras("one").place, at(120, 60));
+    f.state.move_to_desktop(&sw, 0);
+
+    // Dragged by its title bar: the new place comes once, at the end.
+    let places = |bar: &TestClient| bar.extras("one").log.iter().filter(|e| *e == "place").count();
+    sync(&mut f, &mut bar);
+    let before = places(&bar);
+    f.move_pointer(1500.0, 70.0);
+    let time = InputTime::now();
+    f.state.pointer_button(BTN_LEFT, ButtonState::Pressed, time);
+    for i in 1..=5 {
+        f.move_pointer(1500.0 + 10.0 * f64::from(i), 170.0);
+        sync(&mut f, &mut bar);
+    }
+    assert_eq!(places(&bar), before);
+    f.state.pointer_button(BTN_LEFT, ButtonState::Released, time);
+    sync(&mut f, &mut bar);
+    assert_eq!(places(&bar), before + 1);
+    assert_eq!(bar.extras("one").place, at(170, 160));
+
+    // Minimized: nothing new. On the other screen: that one's.
+    f.state.minimize(&sw);
+    sync(&mut f, &mut bar);
+    assert_eq!(places(&bar), before + 1);
+    f.state.activate(&sw);
+    f.state.move_to_screen(&sw, false);
+    sync(&mut f, &mut bar);
+    let place = bar.extras("one").place.clone().unwrap();
+    assert_eq!((place.output.as_str(), place.screen), (ONE, (1280, 800)));
+}
+
+fn sync(f: &mut Fixture, bar: &mut TestClient) {
+    f.state.after_round();
+    f.roundtrip(bar);
 }
 
 #[test]

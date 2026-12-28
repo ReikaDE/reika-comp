@@ -267,6 +267,8 @@ impl Reika {
             }
             Action::Launcher(_) if self.logging_out() => tracing::info!("no launcher while logging out"),
             Action::Launcher(fallback) => self.ask_for_launcher(fallback.as_deref()),
+            Action::Overview if self.logging_out() => tracing::info!("no overview while logging out"),
+            Action::Overview => self.ask_for_overview(),
             Action::SpawnLocked(command) => self.spawn(&command),
             Action::Lock => self.start_locker(),
             Action::SwitchVt(vt) => self.backend.change_vt(vt),
