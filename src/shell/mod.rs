@@ -18,6 +18,7 @@ pub mod grabs;
 mod homes;
 mod snap;
 mod stack;
+mod switcher;
 pub(crate) mod window;
 
 use smithay::{
@@ -33,6 +34,7 @@ pub use desktops::{Desk, MAX_DESKS, Slide};
 pub use homes::{Home, Layout};
 pub use snap::{Snap, Zone};
 pub use stack::{Hit, Slot, root_of};
+pub use switcher::Switcher;
 pub use window::{
     Anim, BORDER, FramePart, ReikaWindow, Resize, Restore, WindowData, WindowRenderElement, frame_cursor,
     frame_extra,
@@ -576,7 +578,8 @@ impl Reika {
                 self.focus_order.retain(|w| w != window);
                 self.focus_order.insert(0, window.clone());
             } else if !self.focus_order.contains(window) {
-                self.focus_order.push(window.clone());
+                let at = self.focus_order.len().min(1);
+                self.focus_order.insert(at, window.clone());
             }
         }
         let _ = serial;
@@ -587,6 +590,9 @@ impl Reika {
     /// Focus after the focused window went away: the most recently used
     /// window that is still mapped.
     pub fn focus_next(&mut self) {
+        if self.switch_holds_keyboard() {
+            return;
+        }
         let next = self
             .focus_order
             .iter()

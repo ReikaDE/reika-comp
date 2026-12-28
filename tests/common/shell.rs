@@ -5,6 +5,7 @@
 
 use reika_protocols::client::shell::{
     reika_shell_manager_v1::{self, ReikaShellManagerV1},
+    reika_shell_switcher_v1::{self, ReikaShellSwitcherV1},
     reika_shell_window_v1::{self, ReikaShellWindowV1},
 };
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
@@ -20,6 +21,19 @@ pub struct ShellEvents {
     /// `primary_output` events, in order.
     pub primary: Vec<String>,
     pub windows: Vec<Extras>,
+    /// The window switcher's `window` events since its last `show`.
+    pub listed: Vec<String>,
+    /// Its states, in order; `None` when it hides.
+    pub switcher: Vec<Option<Switch>>,
+}
+
+/// A state of the window switcher: identifiers, most recently used first.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Switch {
+    pub serial: u32,
+    pub output: String,
+    pub windows: Vec<String>,
+    pub selected: String,
 }
 
 /// One `reika_shell_window_v1`, with the latest of each event.
@@ -36,7 +50,7 @@ pub struct Extras {
 
 impl TestClient {
     pub fn shell(&mut self) -> ReikaShellManagerV1 {
-        self.bind_global("reika_shell_manager_v1", 3, ())
+        self.bind_global("reika_shell_manager_v1", 4, ())
     }
 
     /// Asks for the extras of the window list's handle for `title`.
@@ -118,5 +132,36 @@ impl Dispatch<ReikaShellWindowV1, ()> for ClientState {
             }
             other => panic!("unexpected {other:?}"),
         });
+    }
+}
+
+impl Dispatch<ReikaShellSwitcherV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &ReikaShellSwitcherV1,
+        event: reika_shell_switcher_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let shell = &mut state.shell;
+        match event {
+            reika_shell_switcher_v1::Event::Window { identifier } => shell.listed.push(identifier),
+            reika_shell_switcher_v1::Event::Show {
+                serial,
+                output,
+                selected,
+            } => {
+                let windows = std::mem::take(&mut shell.listed);
+                shell.switcher.push(Some(Switch {
+                    serial,
+                    output,
+                    windows,
+                    selected,
+                }));
+            }
+            reika_shell_switcher_v1::Event::Hide { .. } => shell.switcher.push(None),
+            other => panic!("unexpected {other:?}"),
+        }
     }
 }

@@ -132,7 +132,8 @@ actions.
 
 Default key bindings: Alt+Tab and Alt+Shift+Tab (every window on every
 desktop, minimized ones included), Alt+\` and Alt+Shift+\` (windows of the
-focused app), Alt+F4 (close), Ctrl+Alt+Left/Right (desktop to the left or
+focused app; Reika's shell shows the switcher once the keys are held a
+moment, Esc cancels), Alt+F4 (close), Ctrl+Alt+Left/Right (desktop to the left or
 right), Ctrl+Meta+Shift+Left/Right (take the focused window there),
 Ctrl+F1 to F6 (desktop *n*), Ctrl+Shift+F1 to F6 (send the focused window to
 desktop *n*), Meta+Left/Right (snap to a half), Meta+Up (maximize),

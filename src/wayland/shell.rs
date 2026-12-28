@@ -8,11 +8,13 @@
 //! (`window_list.rs` sends those with each handle's `done`). Version 2:
 //! the shell moves windows to another desktop (a task button's menu).
 //! Version 3: windows have their identifier (`wayland::preview`).
+//! Version 4: a shell shows the window switcher (`shell::switcher`).
 //!
 //! Only clients with the `windows` privilege see it, as the window lists.
 
 use reika_protocols::server::shell::{
     reika_shell_manager_v1::{self, ReikaShellManagerV1},
+    reika_shell_switcher_v1::{self, ReikaShellSwitcherV1},
     reika_shell_window_v1::{self, ReikaShellWindowV1},
 };
 use smithay::{
@@ -30,6 +32,10 @@ pub struct ShellState {
     managers: Vec<ReikaShellManagerV1>,
     /// The primary screen the shells were last told about.
     primary: String,
+    /// Those that offer to show the window switcher; the last one does.
+    switchers: Vec<ReikaShellSwitcherV1>,
+    /// The serial of the last switch.
+    switches: u32,
 }
 
 pub struct ShellGlobal;
@@ -38,10 +44,23 @@ pub struct ManagerData;
 
 pub struct WindowData;
 
+pub struct SwitcherData;
+
 impl ShellState {
     pub fn new(dh: &DisplayHandle) -> ShellState {
-        dh.create_global::<Reika, ReikaShellManagerV1, _>(3, ShellGlobal);
+        dh.create_global::<Reika, ReikaShellManagerV1, _>(4, ShellGlobal);
         ShellState::default()
+    }
+
+    /// Who shows the window switcher.
+    pub fn switcher(&self) -> Option<ReikaShellSwitcherV1> {
+        self.switchers.iter().rfind(|s| s.is_alive()).cloned()
+    }
+
+    /// The serial for a new switch.
+    pub fn next_switch(&mut self) -> u32 {
+        self.switches = self.switches.wrapping_add(1);
+        self.switches
     }
 }
 
@@ -164,6 +183,10 @@ impl Dispatch2<ReikaShellManagerV1, Reika> for ManagerData {
                 let window = data_init.init(id, WindowData);
                 state.add_window_extras(&handle, window);
             }
+            reika_shell_manager_v1::Request::GetSwitcher { id } => {
+                let switcher = data_init.init(id, SwitcherData);
+                state.shell.switchers.push(switcher);
+            }
             reika_shell_manager_v1::Request::Destroy => {}
             _ => {}
         }
@@ -201,5 +224,29 @@ impl Dispatch2<ReikaShellWindowV1, Reika> for WindowData {
             tracing::info!(desktop = number, "window moved to a desktop by the shell");
             state.move_to_desktop(&window, index);
         }
+    }
+}
+
+impl Dispatch2<ReikaShellSwitcherV1, Reika> for SwitcherData {
+    fn request(
+        &self,
+        state: &mut Reika,
+        _client: &Client,
+        resource: &ReikaShellSwitcherV1,
+        request: reika_shell_switcher_v1::Request,
+        _dh: &DisplayHandle,
+        _data_init: &mut DataInit<'_, Reika>,
+    ) {
+        use reika_shell_switcher_v1::Request;
+        match request {
+            Request::Select { serial, identifier } => state.switch_select(resource, serial, &identifier),
+            Request::Choose { serial, identifier } => state.switch_choose(resource, serial, &identifier),
+            Request::Cancel { serial } => state.switch_dismiss(resource, serial),
+            _ => {}
+        }
+    }
+
+    fn destroyed(&self, state: &mut Reika, _client: ClientId, resource: &ReikaShellSwitcherV1) {
+        state.shell.switchers.retain(|s| s != resource);
     }
 }

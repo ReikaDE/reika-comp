@@ -314,7 +314,7 @@ impl Reika {
         let time = InputTime::now();
         let pointer = self.seat.get_pointer().expect("pointer");
         let keyboard = self.seat.get_keyboard().expect("keyboard");
-        self.switcher = None;
+        self.drop_switch();
         self.meta_tap = false;
         // Nothing is clicked by a button or finger that is let go later.
         self.frame_pressed = None;

@@ -272,6 +272,12 @@ impl Reika {
         self.listed_window(id)
     }
 
+    /// A window's identifier (the ext list's), once it is listed.
+    pub fn identifier_of(&self, window: &ReikaWindow) -> Option<String> {
+        let mut listed = self.window_lists.listed.iter();
+        listed.find(|l| l.window == *window).map(|l| l.ext.identifier())
+    }
+
     /// A listed window that has not gone away since the last round.
     fn listed_window(&self, id: u64) -> Option<ReikaWindow> {
         let window = &self.window_lists.listed.iter().find(|l| l.id == id)?.window;
@@ -303,6 +309,7 @@ impl Reika {
         match request {
             Request::Activate { .. } => {
                 window.data().urgent = false;
+                self.drop_switch();
                 self.activate(window);
             }
             // Its desktop is shown too, or it would appear on this one.

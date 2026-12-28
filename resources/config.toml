@@ -112,6 +112,10 @@ animations = true
 # monitor's next refresh: lower latency, with visible tearing.
 tearing = true
 
+[switcher]
+# Whether the window switcher (Alt+Tab) goes through minimized windows, too.
+minimized = true
+
 [mouse]
 # Mice and trackpoints. Pointer speed from -1 (slowest) to 1 (fastest).
 speed = 0.0

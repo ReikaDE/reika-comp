@@ -179,6 +179,9 @@ impl Reika {
     /// is asked (checked first); otherwise, an exclusive layer does.
     /// Focus on anything but a window deactivates every window (with a configure).
     pub fn set_keyboard_focus(&mut self, surface: Option<KeyboardFocus>) {
+        if self.switch_holds_keyboard() && !self.is_locked() {
+            return;
+        }
         let surface = if self.is_locked() {
             self.lock_focus().map(KeyboardFocus::Surface)
         } else if let Some(exclusive) = self.exclusive_layer() {

@@ -62,9 +62,6 @@ pub struct Reika {
     pub suppressed_keys: Vec<smithay::backend::input::Keycode>,
     /// Meta is down with nothing else pressed since (a tap so far).
     pub meta_tap: bool,
-    /// Modifiers of the binding that started the window switcher; it ends
-    /// when they are all released.
-    pub switch_mods: crate::config::Mods,
 
     // Window management.
     pub space: Space<ReikaWindow>,
@@ -99,8 +96,8 @@ pub struct Reika {
     pub preview_cache: std::cell::RefCell<crate::decoration::PreviewCache>,
     /// Most recently used first; mapped and minimized windows.
     pub focus_order: Vec<ReikaWindow>,
-    /// Alt+Tab position in `focus_order` while Alt is held.
-    pub switcher: Option<usize>,
+    /// The window switcher, while Alt is held.
+    pub switcher: Option<crate::shell::Switcher>,
     /// Frame part under the pointer, and the one a button press started on.
     pub frame_hover: Option<(ReikaWindow, FramePart)>,
     pub frame_pressed: Option<(ReikaWindow, FramePart)>,
@@ -331,7 +328,6 @@ impl Reika {
             options: options.clone(),
             suppressed_keys: Vec::new(),
             meta_tap: false,
-            switch_mods: Default::default(),
             space: Space::default(),
             layout: Vec::new(),
             popups: PopupManager::default(),
@@ -472,6 +468,7 @@ impl Reika {
         self.refresh_shell();
         self.refresh_screens_buttons();
         self.refresh_window_lists();
+        self.refresh_switcher();
         self.refresh_previews();
         if self.needs_redraw {
             self.update_surface_scales();

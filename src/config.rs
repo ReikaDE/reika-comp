@@ -32,6 +32,7 @@ pub struct Settings {
     pub keyboard: Keyboard,
     pub desktops: Desktops,
     pub windows: Windows,
+    pub switcher: Switcher,
     pub mouse: Pointer,
     pub touchpad: Touchpad,
     pub gestures: Gestures,
@@ -110,6 +111,12 @@ pub struct Windows {
     pub gaps: u32,
     pub animations: bool,
     pub tearing: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Switcher {
+    pub minimized: bool,
 }
 
 /// Settings every pointing device has (`[mouse]`; `[touchpad]` has them too).
@@ -804,6 +811,7 @@ mod tests {
                 "privileged",
                 "rules",
                 "session",
+                "switcher",
                 "touchpad",
                 "touchscreen",
                 "version",
@@ -826,6 +834,7 @@ mod tests {
             ]
         );
         assert_eq!(sub("session"), ["locker"]);
+        assert_eq!(sub("switcher"), ["minimized"]);
         assert_eq!(sub("windows"), ["animations", "gaps", "tearing"]);
         let pointer = ["acceleration", "left-handed", "natural-scroll", "speed"];
         assert_eq!(sub("mouse"), pointer);

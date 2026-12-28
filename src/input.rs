@@ -129,6 +129,7 @@ impl Reika {
         let serial = SERIAL_COUNTER.next_serial();
         let mut held = Mods::default();
         let mut end_switch = false;
+        let mut cancel_switch = false;
         let mut tap = false;
         let action = keyboard.input(self, code, state, serial, time, |data, modifiers, handle| {
             held = Mods::from(modifiers);
@@ -139,12 +140,7 @@ impl Reika {
                 .unwrap_or_else(|| handle.modified_sym());
             let is_meta = matches!(sym, Keysym::Super_L | Keysym::Super_R);
             if state == KeyState::Released {
-                let m = data.switch_mods;
-                if data.switcher.is_some()
-                    && !(m.ctrl && held.ctrl || m.alt && held.alt || m.meta && held.meta)
-                {
-                    end_switch = true;
-                }
+                end_switch = data.switcher.as_ref().is_some_and(|s| s.is_over(held));
                 if is_meta && std::mem::take(&mut data.meta_tap) {
                     tap = true;
                 }
@@ -167,6 +163,11 @@ impl Reika {
                 data.meta_tap = false;
                 return FilterResult::Forward;
             }
+            if data.switcher.is_some() && sym == Keysym::Escape {
+                cancel_switch = true;
+                data.suppressed_keys.push(code);
+                return FilterResult::Intercept(None);
+            }
             data.meta_tap = is_meta && !held.ctrl && !held.alt && !held.shift && !locked;
             match data.bindings.get(held, sym) {
                 // While locked, only what is bound to work then. Quitting
@@ -174,6 +175,11 @@ impl Reika {
                 Some(action) if !locked || matches!(action, Action::SpawnLocked(_)) => {
                     data.suppressed_keys.push(code);
                     FilterResult::Intercept(Some(action.clone()))
+                }
+                // No program gets what is typed while the switcher is open.
+                _ if data.switch_holds_keyboard() && !sym.is_modifier_key() => {
+                    data.suppressed_keys.push(code);
+                    FilterResult::Intercept(None)
                 }
                 _ => FilterResult::Forward,
             }
@@ -190,7 +196,9 @@ impl Reika {
         if tap && let Some(action) = self.bindings.meta_tap.clone() {
             self.run_action(action, Mods::default());
         }
-        if end_switch {
+        if cancel_switch {
+            self.cancel_switch();
+        } else if end_switch {
             self.finish_switch();
         }
     }
@@ -206,12 +214,7 @@ impl Reika {
             self.forget_home(&window);
         }
         match action {
-            Action::Switch { backward, same_app } => {
-                if self.switcher.is_none() {
-                    self.switch_mods = held;
-                }
-                self.switch_step(backward, same_app);
-            }
+            Action::Switch { backward, same_app } => self.switch_step(backward, same_app, held),
             Action::Close => {
                 if let Some(window) = self.focused_window() {
                     self.close(&window);
@@ -286,45 +289,6 @@ impl Reika {
                 }
             }
             Action::Quit => self.quit(),
-        }
-    }
-
-    /// The window switcher: steps through every window in most-recently-used
-    /// order, minimized ones included, or only through the windows of the
-    /// app the switch started from. Mapped windows are focused as the
-    /// switcher passes them; the order is committed when the binding's
-    /// modifiers are released, and a minimized window is restored then.
-    fn switch_step(&mut self, backward: bool, same_app: bool) {
-        let app = same_app
-            .then(|| self.focus_order.first().map(|w| w.app_id()))
-            .flatten();
-        let candidates: Vec<usize> = (0..self.focus_order.len())
-            .filter(|&i| app.as_ref().is_none_or(|a| &self.focus_order[i].app_id() == a))
-            .collect();
-        if candidates.is_empty() {
-            return;
-        }
-        let current = self.switcher.unwrap_or(0);
-        let pos = candidates.iter().position(|&i| i == current).unwrap_or(0);
-        let count = candidates.len();
-        let next = if backward {
-            candidates[(pos + count - 1) % count]
-        } else {
-            candidates[(pos + 1) % count]
-        };
-        self.switcher = Some(next);
-        let window = self.focus_order[next].clone();
-        // Minimized windows and those on other desktops come back when the switch ends.
-        if self.space.elements().any(|w| w == &window) {
-            self.raise(&window);
-            self.focus_window(Some(&window), SERIAL_COUNTER.next_serial());
-        }
-    }
-
-    fn finish_switch(&mut self) {
-        let Some(index) = self.switcher.take() else { return };
-        if let Some(window) = self.focus_order.get(index).cloned() {
-            self.activate(&window);
         }
     }
 
@@ -420,6 +384,7 @@ impl Reika {
             self.meta_tap = false;
             self.last_button_serial = Some(serial);
             self.dismiss_popups_outside(pos);
+            self.cancel_switch_outside(pos);
         }
         if state == ButtonState::Pressed && !pointer.is_grabbed() {
             self.focus_at(pos, serial);
