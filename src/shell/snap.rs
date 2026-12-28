@@ -45,6 +45,14 @@ impl Part {
     /// Halves to tenths, sixteenths, and percents are whole numbers of it.
     pub const WHOLE: u32 = 25200;
 
+    /// The whole area.
+    pub const ALL: Part = Part {
+        left: 0,
+        top: 0,
+        right: Part::WHOLE,
+        bottom: Part::WHOLE,
+    };
+
     /// None if it is empty or not within the area.
     pub fn new(left: u32, top: u32, right: u32, bottom: u32) -> Option<Part> {
         let within = left < right && top < bottom && right <= Part::WHOLE && bottom <= Part::WHOLE;

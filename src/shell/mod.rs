@@ -17,6 +17,7 @@ mod dialogs;
 pub mod grabs;
 mod homes;
 mod snap;
+mod snap_menu;
 mod stack;
 mod switcher;
 pub(crate) mod window;
@@ -33,6 +34,7 @@ pub(crate) use desktops::dismiss_popups;
 pub use desktops::{Desk, MAX_DESKS, Slide};
 pub use homes::{Home, Layout};
 pub use snap::{Part, Snap, Zone};
+pub use snap_menu::{Rest, SnapMenu};
 pub use stack::{Hit, Slot, root_of};
 pub use switcher::Switcher;
 pub use window::{

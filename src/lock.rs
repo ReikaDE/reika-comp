@@ -308,13 +308,15 @@ impl Reika {
     }
 
     /// Ends moves, resizes, drags, menus, gestures, touches, the window
-    /// switcher, and input method grabs. (Pointer constraints end when the
+    /// switcher, the snap menu, and input method grabs. (Pointer constraints end when the
     /// pointer leaves their surface.)
     fn end_interactions(&mut self) {
         let time = InputTime::now();
         let pointer = self.seat.get_pointer().expect("pointer");
         let keyboard = self.seat.get_keyboard().expect("keyboard");
         self.drop_switch();
+        self.close_snap_menu();
+        self.snap_rest = None;
         self.meta_tap = false;
         // Nothing is clicked by a button or finger that is let go later.
         self.frame_pressed = None;

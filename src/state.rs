@@ -101,6 +101,10 @@ pub struct Reika {
     /// Frame part under the pointer, and the one a button press started on.
     pub frame_hover: Option<(ReikaWindow, FramePart)>,
     pub frame_pressed: Option<(ReikaWindow, FramePart)>,
+    /// The maximize button the pointer rests on, and the menu of snap
+    /// layouts that this opens.
+    pub snap_rest: Option<crate::shell::Rest>,
+    pub snap_menu: Option<crate::shell::SnapMenu>,
     /// Last press on a title bar, for double clicks.
     pub last_title_press: Option<(
         ReikaWindow,
@@ -359,6 +363,8 @@ impl Reika {
             switcher: None,
             frame_hover: None,
             frame_pressed: None,
+            snap_rest: None,
+            snap_menu: None,
             last_title_press: None,
             seat,
             cursor_status: CursorImageStatus::default_named(),
@@ -469,6 +475,7 @@ impl Reika {
         self.refresh_screens_buttons();
         self.refresh_window_lists();
         self.refresh_switcher();
+        self.refresh_snap_menu();
         self.refresh_previews();
         if self.needs_redraw {
             self.update_surface_scales();

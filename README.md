@@ -131,18 +131,19 @@ effect stay. [`resources/config.toml`](resources/config.toml) is the defaults
 file, with every setting explained, including the key binding syntax and
 actions.
 
-Default key bindings: Alt+Tab and Alt+Shift+Tab (every window on every
-desktop, minimized ones included), Alt+\` and Alt+Shift+\` (windows of the
-focused app; Reika's shell shows the switcher once the keys are held a
-moment, Esc cancels), Alt+F4 (close), Meta+W (Reika's shell shows the
-overview), Ctrl+Alt+Left/Right (desktop to the left or right), Ctrl+Meta+Shift+Left/Right (take the focused window there),
-Ctrl+F1 to F6 (desktop *n*), Ctrl+Shift+F1 to F6 (send the focused window to
-desktop *n*), Meta+Left/Right (snap to a half), Meta+Up (maximize),
-Meta+Down (restore), Ctrl+Alt+L (lock, with reika-shell's `reika-lock`, else swaylock, unless
-the `[session]` settings name another locker), Ctrl+Alt+Backspace (quit), and volume,
-brightness, and playback keys (through `wpctl`, `brightnessctl`, and
-`playerctl`). Only these last ones also work while the session is locked.
-For example:
+Default key bindings: Alt+Tab and Alt+Shift+Tab (every window on every desktop,
+minimized ones included), Alt+\` and Alt+Shift+\` (windows of the focused app;
+Reika's shell shows the switcher once the keys are held a moment, Esc cancels),
+Alt+F4 (close), Meta+W (Reika's shell shows the overview), Ctrl+Alt+Left/Right
+(desktop to the left or right), Ctrl+Meta+Shift+Left/Right (take the focused
+window there), Ctrl+F1 to F6 (desktop *n*), Ctrl+Shift+F1 to F6 (send the
+focused window to desktop *n*), Meta+Left/Right (snap to a half), Meta+Up
+(maximize), Meta+Down (restore), Meta+Z (Reika's shell shows the menu of snap
+layouts, as when the pointer rests on a maximize button), Ctrl+Alt+L (lock,
+with reika-shell's `reika-lock`, else swaylock, unless the `[session]` settings
+name another locker), Ctrl+Alt+Backspace (quit), and volume, brightness, and
+playback keys (through `wpctl`, `brightnessctl`, and `playerctl`). Only these
+last ones also work while the session is locked. For example:
 
 ```toml
 [keyboard]

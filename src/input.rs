@@ -236,6 +236,7 @@ impl Reika {
                     }
                 }
             }
+            Action::SnapMenu => self.toggle_snap_menu(),
             Action::Restore => {
                 if let Some(window) = self.focused_window() {
                     self.restore_window(&window);
@@ -303,6 +304,7 @@ impl Reika {
         }
         let (under, frame) = self.pointer_target(pos);
         self.set_frame_hover(frame);
+        self.snap_menu_pointer(pos);
         pointer.motion(
             self,
             under,
@@ -387,6 +389,7 @@ impl Reika {
             self.last_button_serial = Some(serial);
             self.dismiss_popups_outside(pos);
             self.cancel_switch_outside(pos);
+            self.snap_menu_press(pos);
         }
         if state == ButtonState::Pressed && !pointer.is_grabbed() {
             self.focus_at(pos, serial);

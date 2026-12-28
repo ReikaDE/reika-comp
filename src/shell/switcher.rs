@@ -21,13 +21,12 @@ use reika_protocols::server::shell::reika_shell_switcher_v1::ReikaShellSwitcherV
 use smithay::{
     reexports::{
         calloop::timer::{TimeoutAction, Timer},
-        wayland_server::{Client, Resource},
+        wayland_server::Resource,
     },
     utils::{IsAlive, Logical, Point, SERIAL_COUNTER},
-    wayland::shell::wlr_layer::Layer,
 };
 
-use super::{Hit, ReikaWindow};
+use super::ReikaWindow;
 use crate::{config::Mods, state::Reika};
 
 /// How long the keys are held before the shell shows the switcher.
@@ -123,7 +122,7 @@ impl Reika {
     }
 
     fn start_switch(&mut self, mut switcher: Switcher) {
-        let serial = self.shell.next_switch();
+        let serial = self.shell.next_serial();
         switcher.serial = serial;
         let shown_by_shell = switcher.resource.is_some();
         self.switcher = Some(switcher);
@@ -202,23 +201,13 @@ impl Reika {
     }
 
     /// A press beside the shown switcher ends it, and goes on to what is
-    /// there. The shell's surface may be on another connection of its
-    /// program than the switcher.
+    /// there.
     pub fn cancel_switch_outside(&mut self, pos: Point<f64, Logical>) {
         let Some(switcher) = self.switcher.as_ref().filter(|s| s.is_shown()) else {
             return;
         };
-        let program = |client: Option<Client>| Some(client?.get_credentials(&self.display_handle).ok()?.pid);
-        let shell = program(switcher.resource.as_ref().and_then(|r| r.client()));
-        let on_it = match self.hit(pos) {
-            Some(Hit::Layer { layer, .. }) => {
-                layer.layer() == Layer::Overlay
-                    && shell.is_some()
-                    && program(layer.wl_surface().client()) == shell
-            }
-            _ => false,
-        };
-        if !on_it {
+        let shell = switcher.resource.as_ref().and_then(|r| r.client());
+        if !self.on_overlay_of(pos, shell) {
             self.cancel_switch();
         }
     }

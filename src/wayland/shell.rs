@@ -10,11 +10,13 @@
 //! Version 3: windows have their identifier (`wayland::preview`).
 //! Version 4: a shell shows the window switcher (`shell::switcher`).
 //! Version 5: the overview, and where windows are.
+//! Version 6: a shell shows the menu of snap layouts (`shell::snap_menu`).
 //!
 //! Only clients with the `windows` privilege see it, as the window lists.
 
 use reika_protocols::server::shell::{
     reika_shell_manager_v1::{self, ReikaShellManagerV1},
+    reika_shell_snap_menu_v1::{self, ReikaShellSnapMenuV1},
     reika_shell_switcher_v1::{self, ReikaShellSwitcherV1},
     reika_shell_window_v1::{self, ReikaShellWindowV1},
 };
@@ -25,6 +27,7 @@ use smithay::{
 
 use crate::{
     privilege::{self, Group},
+    shell::Part,
     state::Reika,
 };
 
@@ -35,8 +38,10 @@ pub struct ShellState {
     primary: String,
     /// Those that offer to show the window switcher; the last one does.
     switchers: Vec<ReikaShellSwitcherV1>,
-    /// The serial of the last switch.
-    switches: u32,
+    /// Those that offer to show the menu of snap layouts; the last one does.
+    snap_menus: Vec<ReikaShellSnapMenuV1>,
+    /// The serial of the last switch or menu.
+    serial: u32,
 }
 
 pub struct ShellGlobal;
@@ -47,9 +52,11 @@ pub struct WindowData;
 
 pub struct SwitcherData;
 
+pub struct SnapMenuData;
+
 impl ShellState {
     pub fn new(dh: &DisplayHandle) -> ShellState {
-        dh.create_global::<Reika, ReikaShellManagerV1, _>(5, ShellGlobal);
+        dh.create_global::<Reika, ReikaShellManagerV1, _>(6, ShellGlobal);
         ShellState::default()
     }
 
@@ -58,10 +65,15 @@ impl ShellState {
         self.switchers.iter().rfind(|s| s.is_alive()).cloned()
     }
 
-    /// The serial for a new switch.
-    pub fn next_switch(&mut self) -> u32 {
-        self.switches = self.switches.wrapping_add(1);
-        self.switches
+    /// Who shows the menu of snap layouts.
+    pub fn snap_menu(&self) -> Option<ReikaShellSnapMenuV1> {
+        self.snap_menus.iter().rfind(|s| s.is_alive()).cloned()
+    }
+
+    /// The serial for a new switch or menu.
+    pub fn next_serial(&mut self) -> u32 {
+        self.serial = self.serial.wrapping_add(1);
+        self.serial
     }
 }
 
@@ -204,6 +216,10 @@ impl Dispatch2<ReikaShellManagerV1, Reika> for ManagerData {
                 let switcher = data_init.init(id, SwitcherData);
                 state.shell.switchers.push(switcher);
             }
+            reika_shell_manager_v1::Request::GetSnapMenu { id } => {
+                let menu = data_init.init(id, SnapMenuData);
+                state.shell.snap_menus.push(menu);
+            }
             reika_shell_manager_v1::Request::Destroy => {}
             _ => {}
         }
@@ -265,5 +281,41 @@ impl Dispatch2<ReikaShellSwitcherV1, Reika> for SwitcherData {
 
     fn destroyed(&self, state: &mut Reika, _client: ClientId, resource: &ReikaShellSwitcherV1) {
         state.shell.switchers.retain(|s| s != resource);
+    }
+}
+
+impl Dispatch2<ReikaShellSnapMenuV1, Reika> for SnapMenuData {
+    fn request(
+        &self,
+        state: &mut Reika,
+        _client: &Client,
+        resource: &ReikaShellSnapMenuV1,
+        request: reika_shell_snap_menu_v1::Request,
+        _dh: &DisplayHandle,
+        _data_init: &mut DataInit<'_, Reika>,
+    ) {
+        use reika_shell_snap_menu_v1::Request;
+        match request {
+            Request::Choose {
+                serial,
+                left,
+                top,
+                right,
+                bottom,
+            } => match Part::new(left, top, right, bottom) {
+                Some(zone) => state.snap_menu_choose(resource, serial, zone),
+                None => resource.post_error(
+                    reika_shell_snap_menu_v1::Error::InvalidZone,
+                    "the zone is empty or not within the area",
+                ),
+            },
+            Request::Cancel { serial } => state.snap_menu_cancel(resource, serial),
+            _ => {}
+        }
+    }
+
+    fn destroyed(&self, state: &mut Reika, _client: ClientId, resource: &ReikaShellSnapMenuV1) {
+        state.shell.snap_menus.retain(|s| s != resource);
+        state.forget_snap_menu(resource);
     }
 }

@@ -231,6 +231,9 @@ locker = "if [ -x /usr/lib/reika-shell/reika-lock ]; then exec /usr/lib/reika-sh
 #                                 bottom-right, maximize, or any part of
 #                                 the screen as X Y WIDTH HEIGHT: the right
 #                                 third is snap 2/3 0 1/3 1
+#   snap-menu                     Open or close the shell's menu of snap
+#                                 layouts for the focused window. Resting the
+#                                 pointer on a maximize button opens it, too
 #   restore                       Back from snapped or maximized
 #   desktop N                     Show desktop N (1 to 6)
 #   desktop-next, desktop-previous
@@ -274,6 +277,7 @@ locker = "if [ -x /usr/lib/reika-shell/reika-lock ]; then exec /usr/lib/reika-sh
 "Meta+Right" = "snap right"
 "Meta+Up" = "snap maximize"
 "Meta+Down" = "restore"
+"Meta+Z" = "snap-menu"
 "Meta+Shift+Left" = "move-to-screen left"
 "Meta+Shift+Right" = "move-to-screen right"
 "Meta+W" = "overview"

@@ -278,6 +278,8 @@ pub enum Action {
     Maximize,
     /// Snap to a tile, or maximize (`None`).
     Snap(Option<crate::shell::Snap>),
+    /// Opens or closes the shell's menu of snap layouts.
+    SnapMenu,
     /// Back from a tile or from maximized.
     Restore,
     Minimize,
@@ -332,6 +334,7 @@ impl std::str::FromStr for Action {
             "restore" => Action::Restore,
             "snap" if arg == "maximize" => return Ok(Action::Snap(None)),
             "snap" => return arg.parse().map(|s| Action::Snap(Some(s))),
+            "snap-menu" => Action::SnapMenu,
             "minimize" => Action::Minimize,
             "fullscreen" => Action::Fullscreen,
             "lock" => Action::Lock,
@@ -782,6 +785,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(b.get(meta, Keysym::w), Some(&Action::Overview));
+        assert_eq!(b.get(meta, Keysym::z), Some(&Action::SnapMenu));
         // A tap of Meta asks the shell for the launcher.
         assert_eq!(b.meta_tap, Some(Action::Launcher(None)));
         // The power key asks the shell for its power prompt, but not while locked.

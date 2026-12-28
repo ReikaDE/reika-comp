@@ -5,6 +5,7 @@
 
 use reika_protocols::client::shell::{
     reika_shell_manager_v1::{self, ReikaShellManagerV1},
+    reika_shell_snap_menu_v1::{self, ReikaShellSnapMenuV1},
     reika_shell_switcher_v1::{self, ReikaShellSwitcherV1},
     reika_shell_window_v1::{self, ReikaShellWindowV1},
 };
@@ -27,6 +28,8 @@ pub struct ShellEvents {
     pub listed: Vec<String>,
     /// Its states, in order; `None` when it hides.
     pub switcher: Vec<Option<Switch>>,
+    /// The menu of snap layouts: each one shown, and `None` when it hides.
+    pub snap_menu: Vec<Option<Menu>>,
 }
 
 /// A state of the window switcher: identifiers, most recently used first.
@@ -36,6 +39,16 @@ pub struct Switch {
     pub output: String,
     pub windows: Vec<String>,
     pub selected: String,
+}
+
+/// A `show` event of the menu of snap layouts.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Menu {
+    pub serial: u32,
+    pub by_key: bool,
+    pub identifier: String,
+    pub output: String,
+    pub button: (i32, i32, i32, i32),
 }
 
 /// A `place` event.
@@ -61,7 +74,7 @@ pub struct Extras {
 
 impl TestClient {
     pub fn shell(&mut self) -> ReikaShellManagerV1 {
-        self.bind_global("reika_shell_manager_v1", 5, ())
+        self.bind_global("reika_shell_manager_v1", 6, ())
     }
 
     /// Asks for the extras of the window list's handle for `title`.
@@ -190,6 +203,46 @@ impl Dispatch<ReikaShellSwitcherV1, ()> for ClientState {
                 }));
             }
             reika_shell_switcher_v1::Event::Hide { .. } => shell.switcher.push(None),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+}
+
+impl Dispatch<ReikaShellSnapMenuV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &ReikaShellSnapMenuV1,
+        event: reika_shell_snap_menu_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let menus = &mut state.shell.snap_menu;
+        match event {
+            reika_shell_snap_menu_v1::Event::Show {
+                serial,
+                source,
+                identifier,
+                output,
+                x,
+                y,
+                width,
+                height,
+            } => {
+                assert!(!matches!(menus.last(), Some(Some(_))), "one at a time");
+                menus.push(Some(Menu {
+                    serial,
+                    by_key: source.into_result().expect("known") == reika_shell_snap_menu_v1::Source::Key,
+                    identifier,
+                    output,
+                    button: (x, y, width, height),
+                }));
+            }
+            reika_shell_snap_menu_v1::Event::Hide { serial } => {
+                let open = menus.last().cloned().flatten().expect("one is open");
+                assert_eq!(open.serial, serial);
+                menus.push(None);
+            }
             other => panic!("unexpected {other:?}"),
         }
     }

@@ -423,6 +423,22 @@ impl ReikaWindow {
         Rectangle::new(client.loc - self.frame_offset(), client.size + self.frame_extra())
     }
 
+    /// The title bar's buttons, from the frame's top left corner.
+    fn controls(&self, width: i32) -> Vec<((i32, i32, i32, i32), FramePart)> {
+        let screens = self.data().screens_button;
+        controls(width, BORDER, |v| v.round() as i32, screens)
+    }
+
+    /// The maximize button, from the frame's top left corner. For a window
+    /// that draws its own title bar, where it would be.
+    pub fn maximize_button(&self) -> Rectangle<i32, Logical> {
+        let mut buttons = self.controls(self.frame_rect().size.w).into_iter();
+        let ((x, y, w, h), _) = buttons
+            .find(|(_, part)| *part == FramePart::Maximize)
+            .expect("always there");
+        Rectangle::new((x, y).into(), (w, h).into())
+    }
+
     /// Classifies a point in the element's (client surface) coordinates.
     /// Points over the client's input region are not frame points.
     pub fn frame_part(&self, point: Point<f64, Logical>) -> Option<FramePart> {
@@ -471,9 +487,7 @@ impl ReikaWindow {
         }
         let title = self.titlebar_height() as f64;
         if p.y < b + title {
-            let screens = self.data().screens_button;
-            let buttons = controls(frame.size.w, BORDER, |v| v.round() as i32, screens);
-            for ((x, y, w, h), part) in buttons {
+            for ((x, y, w, h), part) in self.controls(frame.size.w) {
                 let (x, y, w, h) = (x as f64, y as f64, w as f64, h as f64);
                 if p.x >= x && p.x < x + w && p.y >= y && p.y < y + h {
                     return Some(part);
