@@ -21,6 +21,8 @@ pub struct ShellEvents {
     pub launcher: Vec<String>,
     /// `overview` events: the output named.
     pub overview: Vec<String>,
+    /// `clipboard` events: the output named.
+    pub clipboard: Vec<String>,
     /// `primary_output` events, in order.
     pub primary: Vec<String>,
     pub windows: Vec<Extras>,
@@ -74,7 +76,7 @@ pub struct Extras {
 
 impl TestClient {
     pub fn shell(&mut self) -> ReikaShellManagerV1 {
-        self.bind_global("reika_shell_manager_v1", 6, ())
+        self.bind_global("reika_shell_manager_v1", 7, ())
     }
 
     /// Asks for the extras of the window list's handle for `title`.
@@ -118,6 +120,7 @@ impl Dispatch<ReikaShellManagerV1, ()> for ClientState {
         match event {
             reika_shell_manager_v1::Event::Launcher { output } => state.shell.launcher.push(output),
             reika_shell_manager_v1::Event::Overview { output } => state.shell.overview.push(output),
+            reika_shell_manager_v1::Event::Clipboard { output } => state.shell.clipboard.push(output),
             reika_shell_manager_v1::Event::PrimaryOutput { output } => state.shell.primary.push(output),
             other => panic!("unexpected {other:?}"),
         }

@@ -271,6 +271,10 @@ impl Reika {
             Action::Launcher(fallback) => self.ask_for_launcher(fallback.as_deref()),
             Action::Overview if self.logging_out() => tracing::info!("no overview while logging out"),
             Action::Overview => self.ask_for_overview(),
+            Action::Clipboard if self.logging_out() => {
+                tracing::info!("no clipboard history while logging out")
+            }
+            Action::Clipboard => self.ask_for_clipboard(),
             Action::SpawnLocked(command) => self.spawn(&command),
             Action::Lock => self.start_locker(),
             Action::SwitchVt(vt) => self.backend.change_vt(vt),

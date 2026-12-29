@@ -21,7 +21,10 @@ use smithay::{
         compositor::{CompositorClientState, CompositorState},
         dmabuf::DmabufState,
         output::OutputManagerState,
-        selection::{data_device::DataDeviceState, primary_selection::PrimarySelectionState},
+        selection::{
+            data_device::DataDeviceState, ext_data_control::DataControlState,
+            primary_selection::PrimarySelectionState,
+        },
         shell::{
             kde::decoration::KdeDecorationState,
             xdg::{XdgShellState, decoration::XdgDecorationState},
@@ -35,7 +38,7 @@ use crate::{
     backend::Backend,
     limits,
     listener::Listener,
-    privilege::{self, Trust},
+    privilege::{self, Group, Trust},
     shell::{FramePart, ReikaWindow},
     theme::Theme,
 };
@@ -154,6 +157,7 @@ pub struct Reika {
     pub seat_state: SeatState<Reika>,
     pub data_device_state: DataDeviceState,
     pub primary_selection_state: PrimarySelectionState,
+    pub data_control_state: DataControlState,
     pub layer_shell_state: smithay::wayland::shell::wlr_layer::WlrLayerShellState,
     pub xwayland_shell_state: smithay::wayland::xwayland_shell::XWaylandShellState,
     pub xwm: Option<smithay::xwayland::X11Wm>,
@@ -241,6 +245,9 @@ impl Reika {
         let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(&dh);
         let data_device_state = DataDeviceState::new::<Self>(&dh);
         let primary_selection_state = PrimarySelectionState::new::<Self>(&dh);
+        // For the clipboard's history; not for what is only selected.
+        let data_control_state =
+            DataControlState::new::<Self, _>(&dh, None, |c| privilege::has(c, Group::Clipboard));
         smithay::wayland::viewporter::ViewporterState::new::<Self>(&dh);
         smithay::wayland::fractional_scale::FractionalScaleManagerState::new::<Self>(&dh);
         smithay::wayland::cursor_shape::CursorShapeManagerState::new::<Self>(&dh);
@@ -392,6 +399,7 @@ impl Reika {
             seat_state,
             data_device_state,
             primary_selection_state,
+            data_control_state,
             layer_shell_state,
             xwayland_shell_state: smithay::wayland::xwayland_shell::XWaylandShellState::new::<Self>(
                 &dh_for_xwayland,

@@ -190,6 +190,8 @@ locker = "if [ -x /usr/lib/reika-shell/reika-lock ]; then exec /usr/lib/reika-sh
 #   capture   Capture the screen and windows (screenshots, screen sharing)
 #   outputs   Arrange monitors and turn them off
 #   lock      Lock the session
+#   clipboard Read and set the clipboard at any time (its history). Others
+#             only do so while they have the keyboard
 #
 # Paths are absolute. A program is recognized by the file at its path, not
 # by the path's name, when it connects: a changed list applies to new
@@ -211,7 +213,7 @@ locker = "if [ -x /usr/lib/reika-shell/reika-lock ]; then exec /usr/lib/reika-sh
 # compositor's socket. The list keeps properly sandboxed programs out, and
 # keeps others from reading or controlling the session by default.
 [privileged]
-"/usr/lib/reika-shell/reika-shell" = ["windows"]
+"/usr/lib/reika-shell/reika-shell" = ["windows", "clipboard"]
 "/usr/bin/waybar" = ["windows"]
 "/usr/lib/reika-shell/reika-lock" = ["lock"]
 "/usr/bin/swaylock" = ["lock"]
@@ -264,6 +266,9 @@ locker = "if [ -x /usr/lib/reika-shell/reika-lock ]; then exec /usr/lib/reika-sh
 #   overview                      Open or close the shell's overview of the
 #                                 desktops and their windows, on the screen
 #                                 with the pointer
+#   clipboard                     Open or close the shell's list of what was
+#                                 copied lately, on the screen with the
+#                                 pointer
 #   move-to-screen left, move-to-screen right
 #                                 Move the focused window to the next screen
 #                                 that way (around at the end), keeping its
@@ -297,6 +302,7 @@ locker = "if [ -x /usr/lib/reika-shell/reika-lock ]; then exec /usr/lib/reika-sh
 "Meta+Shift+Left" = "move-to-screen left"
 "Meta+Shift+Right" = "move-to-screen right"
 "Meta+W" = "overview"
+"Meta+V" = "clipboard"
 "Ctrl+Alt+Left" = "desktop-previous"
 "Ctrl+Alt+Right" = "desktop-next"
 # Not Ctrl+Alt+Shift: with the common xkb option grp:alt_shift_toggle,

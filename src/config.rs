@@ -297,6 +297,8 @@ pub enum Action {
     Launcher(Option<String>),
     /// Asks the shell for the overview of the desktops and their windows.
     Overview,
+    /// Asks the shell for what was copied lately.
+    Clipboard,
     /// The same, also while the session is locked.
     SpawnLocked(String),
     /// Run the locker.
@@ -372,6 +374,7 @@ impl std::str::FromStr for Action {
                 };
             }
             "overview" => Action::Overview,
+            "clipboard" => Action::Clipboard,
             "launcher" => return Ok(Action::Launcher((!arg.is_empty()).then(|| arg.to_string()))),
             "spawn" | "spawn-locked" if arg.is_empty() => return Err(format!("{name} needs a command")),
             "spawn" => return Ok(Action::Spawn(arg.to_string())),
@@ -792,6 +795,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(b.get(meta, Keysym::w), Some(&Action::Overview));
+        assert_eq!(b.get(meta, Keysym::v), Some(&Action::Clipboard));
         assert_eq!(b.get(meta, Keysym::z), Some(&Action::SnapMenu));
         // A tap of Meta asks the shell for the launcher.
         assert_eq!(b.meta_tap, Some(Action::Launcher(None)));

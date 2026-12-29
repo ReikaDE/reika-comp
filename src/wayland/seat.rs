@@ -19,6 +19,7 @@ use smithay::{
             DataDeviceHandler, DataDeviceState, WaylandDndGrabHandler,
             current_data_device_selection_userdata, set_data_device_focus,
         },
+        ext_data_control::{DataControlHandler, DataControlState},
         primary_selection::{
             PrimarySelectionHandler, PrimarySelectionState, current_primary_selection_userdata,
             set_primary_focus,
@@ -106,6 +107,14 @@ impl SelectionHandler for Reika {
 impl DataDeviceHandler for Reika {
     fn data_device_state(&mut self) -> &mut DataDeviceState {
         &mut self.data_device_state
+    }
+}
+
+/// Programs of the `clipboard` group read and set the clipboard without the
+/// keyboard (Reika's shell, for the clipboard's history).
+impl DataControlHandler for Reika {
+    fn data_control_state(&mut self) -> &mut DataControlState {
+        &mut self.data_control_state
     }
 }
 

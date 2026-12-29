@@ -92,7 +92,10 @@ fn only_the_windows_privilege_shows_the_global() {
     let mut f = Fixture::new(&["1280x800"]);
     for (groups, expected) in [
         (vec![Group::Windows], true),
-        (vec![Group::Capture, Group::Outputs, Group::Lock], false),
+        (
+            vec![Group::Capture, Group::Outputs, Group::Lock, Group::Clipboard],
+            false,
+        ),
         (vec![], false),
     ] {
         let c = f.client_with(Trust::Direct(groups.clone()));

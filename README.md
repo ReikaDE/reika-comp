@@ -45,6 +45,8 @@ Phase 1, milestones 1 (nested window manager), 2 (clients), and 3
   hints; menus and tooltips where the X server put them; fullscreen,
   including undecorated output-sized windows and
   `_NET_WM_FULLSCREEN_MONITORS`; clipboard and primary selection both ways
+- `ext-data-control-v1`, for programs with the `clipboard` privilege only: the
+  shell keeps what was copied lately (Meta+V)
 - settings in layered TOML files, applied when saved (theme, cursor,
   keyboard layout and repeat, desktops, key bindings)
 - virtual desktops (one to six, named, shared by every screen); windows on

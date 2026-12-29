@@ -145,7 +145,8 @@ fn sandboxed_clients_see_no_shell_globals_whatever_their_executable() {
             },
         );
         let me = std::env::current_exe().unwrap();
-        f.state.settings.privileged = programs(&[(&me, r#"["windows", "capture", "outputs", "lock"]"#)]);
+        f.state.settings.privileged =
+            programs(&[(&me, r#"["windows", "capture", "outputs", "lock", "clipboard"]"#)]);
         assert_eq!(own_groups(&mut f), Group::ALL, "outside the sandbox");
 
         let mut creator = f.client();
@@ -154,6 +155,7 @@ fn sandboxed_clients_see_no_shell_globals_whatever_their_executable() {
         for interface in UNSANDBOXED {
             assert!(!sees(&sandboxed, interface), "{interface}");
         }
+        assert!(!sees(&sandboxed, "ext_data_control_manager_v1"));
         for interface in ["wl_compositor", "xdg_wm_base", "wl_seat", "wl_shm"] {
             assert!(sees(&sandboxed, interface), "{interface}");
         }

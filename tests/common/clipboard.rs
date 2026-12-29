@@ -132,11 +132,7 @@ impl TestClient {
             Offer::Primary(offer) => offer.receive(TEXT.into(), write.as_fd()),
         }
         self.conn.flush().expect("client flush");
-        Pipe {
-            file: read,
-            data: Vec::new(),
-            done: false,
-        }
+        Pipe::new(read)
     }
 }
 
@@ -149,7 +145,7 @@ impl Offer {
     }
 }
 
-fn rustix_pipe() -> (File, OwnedFd) {
+pub fn rustix_pipe() -> (File, OwnedFd) {
     use smithay::reexports::rustix::pipe::{PipeFlags, pipe_with};
     use std::os::fd::IntoRawFd;
     let (read, write) = pipe_with(PipeFlags::CLOEXEC).expect("pipe");
@@ -172,6 +168,14 @@ pub struct Pipe {
 }
 
 impl Pipe {
+    pub fn new(file: File) -> Pipe {
+        Pipe {
+            file,
+            data: Vec::new(),
+            done: false,
+        }
+    }
+
     /// Reads what there is.
     pub fn read(&mut self) {
         let mut buffer = [0; 65536];
@@ -262,7 +266,7 @@ impl Dispatch<ZwpPrimarySelectionOfferV1, ()> for ClientState {
     }
 }
 
-fn write_to(fd: OwnedFd, data: &[u8]) {
+pub fn write_to(fd: OwnedFd, data: &[u8]) {
     // Short texts only: they fit into the pipe.
     let _ = File::from(fd).write_all(data);
 }

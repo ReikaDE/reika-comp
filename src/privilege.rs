@@ -45,10 +45,18 @@ pub enum Group {
     Outputs,
     /// Locking the session.
     Lock,
+    /// Reading and setting the clipboard without the keyboard focus.
+    Clipboard,
 }
 
 impl Group {
-    pub const ALL: [Group; 4] = [Group::Windows, Group::Capture, Group::Outputs, Group::Lock];
+    pub const ALL: [Group; 5] = [
+        Group::Windows,
+        Group::Capture,
+        Group::Outputs,
+        Group::Lock,
+        Group::Clipboard,
+    ];
 }
 
 /// What a client may do.

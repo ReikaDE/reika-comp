@@ -131,7 +131,10 @@ fn only_the_outputs_privilege_shows_the_protocol() {
     let mut f = fixture();
     for (groups, expected) in [
         (vec![Group::Outputs], true),
-        (vec![Group::Windows, Group::Capture, Group::Lock], false),
+        (
+            vec![Group::Windows, Group::Capture, Group::Lock, Group::Clipboard],
+            false,
+        ),
         (vec![], false),
     ] {
         let c = f.client_with(Trust::Direct(groups.clone()));

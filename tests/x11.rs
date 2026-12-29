@@ -1081,8 +1081,7 @@ impl Both {
         self.run(|_| false, 200);
     }
 
-    /// What the X11 program gets when it pastes.
-    fn x11_paste(&mut self) -> Option<String> {
+    fn x11_request_paste(&mut self) {
         self.pasted = None;
         let (utf8, property) = (self.x.atom("UTF8_STRING"), self.x.atom("PASTED"));
         let selection = self.selection();
@@ -1091,6 +1090,11 @@ impl Both {
             .convert_selection(self.id, selection, utf8, property, x11rb::CURRENT_TIME)
             .unwrap();
         self.x.conn.flush().unwrap();
+    }
+
+    /// What the X11 program gets when it pastes.
+    fn x11_paste(&mut self) -> Option<String> {
+        self.x11_request_paste();
         assert!(self.run(|t| t.pasted.is_some(), 5000), "an answer");
         self.pasted.take().unwrap()
     }
@@ -1193,6 +1197,42 @@ fn the_last_copy_counts_whoever_made_it() {
         t.focus_wayland();
         assert!(t.c.offer(kind).is_none(), "{kind:?}");
     }
+}
+
+/// The clipboard's history keeps what X11 programs copy, and gives it back
+/// to them.
+#[test]
+fn the_history_has_x11_copies() {
+    use reika_comp::privilege::{Group, Trust};
+    let mut t = Both::new(Kind::Clipboard);
+    let mut h = t.f.client_with(Trust::Direct(vec![Group::Clipboard]));
+    let control = h.data_control();
+    t.f.roundtrip(&mut h);
+    // Longer than a pipe holds.
+    let text = "from X11 ".repeat(20_000);
+    t.x11_copy(&text);
+    t.f.roundtrip(&mut h);
+    let (types, pipe) = h.control_receive().expect("an offer");
+    assert!(types.iter().any(|t| t == TEXT), "{types:?}");
+    assert!(t.finish(pipe) == text);
+
+    // The list of the history has the keyboard while one is chosen. (Without
+    // the change of focus after it, Smithay does not flush its request to
+    // the X server, and the X11 program would still get its own text.)
+    t.focus_wayland();
+    h.control_copy(&control, "from the history");
+    t.f.roundtrip(&mut h);
+    t.focus_x11();
+    t.x11_request_paste();
+    let done = t.run(
+        |t| {
+            t.f.roundtrip(&mut h);
+            t.pasted.is_some()
+        },
+        5000,
+    );
+    assert!(done);
+    assert_eq!(t.pasted.take().unwrap().as_deref(), Some("from the history"));
 }
 
 /// A program that keeps an old offer must not get what is copied later,

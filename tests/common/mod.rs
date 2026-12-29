@@ -8,6 +8,7 @@
 
 pub mod capture;
 pub mod clipboard;
+pub mod data_control;
 pub mod displays;
 pub mod dragging;
 pub mod lock;
@@ -540,6 +541,7 @@ pub struct ClientState {
     pub power: power::PowerEvents,
     pub presentation: presentation::PresentationEvents,
     pub clipboard: clipboard::ClipboardEvents,
+    pub data_control: data_control::Events,
     pub drags: dragging::DragEvents,
     pub shell: shell::ShellEvents,
     pub previews: Vec<preview::PreviewEvents>,

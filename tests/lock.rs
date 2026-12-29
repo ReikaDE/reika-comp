@@ -117,7 +117,10 @@ fn only_the_lock_privilege_shows_the_protocol() {
     let mut f = Fixture::new(&["1280x800"]);
     for (groups, expected) in [
         (vec![Group::Lock], true),
-        (vec![Group::Windows, Group::Capture, Group::Outputs], false),
+        (
+            vec![Group::Windows, Group::Capture, Group::Outputs, Group::Clipboard],
+            false,
+        ),
         (vec![], false),
     ] {
         let c = f.client_with(Trust::Direct(groups.clone()));

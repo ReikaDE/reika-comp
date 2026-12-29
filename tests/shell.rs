@@ -65,7 +65,10 @@ fn only_the_windows_privilege_shows_the_shell_global() {
     let mut f = Fixture::new(&["1280x800"]);
     for (groups, expected) in [
         (vec![Group::Windows], true),
-        (vec![Group::Capture, Group::Outputs, Group::Lock], false),
+        (
+            vec![Group::Capture, Group::Outputs, Group::Lock, Group::Clipboard],
+            false,
+        ),
         (vec![], false),
     ] {
         let c = f.client_with(Trust::Direct(groups.clone()));
@@ -110,6 +113,28 @@ fn the_overview_goes_to_the_shell_on_the_pointers_screen() {
     f.roundtrip(&mut bar);
     assert_eq!(bar.state.shell.overview, [TWO]);
     assert!(bar.state.shell.launcher.is_empty(), "not a tap of Meta");
+}
+
+#[test]
+fn the_clipboards_history_is_asked_for_on_the_pointers_screen() {
+    let mut f = Fixture::new(&["1280x800", "1920x1080"]);
+    f.state.run_action(Action::Clipboard, Mods::default());
+    let (mut bar, _shell) = shell(&mut f);
+    f.move_pointer(1500.0, 100.0);
+    // Meta+V, as the built-in settings have it.
+    f.key(125 + 8, KeyState::Pressed);
+    f.tap(47 + 8);
+    f.key(125 + 8, KeyState::Released);
+    f.roundtrip(&mut bar);
+    assert_eq!(bar.state.shell.clipboard, [TWO]);
+    assert!(bar.state.shell.launcher.is_empty(), "not a tap of Meta");
+    // Not over the lock screen.
+    f.lock(0xff00_ff00);
+    f.key(125 + 8, KeyState::Pressed);
+    f.tap(47 + 8);
+    f.key(125 + 8, KeyState::Released);
+    f.roundtrip(&mut bar);
+    assert_eq!(bar.state.shell.clipboard, [TWO]);
 }
 
 #[test]

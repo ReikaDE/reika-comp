@@ -91,7 +91,12 @@ fn only_the_capture_privilege_shows_the_protocols() {
     for (trust, expected) in [
         (Trust::Direct(vec![Group::Capture]), true),
         (
-            Trust::Direct(vec![Group::Windows, Group::Outputs, Group::Lock]),
+            Trust::Direct(vec![
+                Group::Windows,
+                Group::Outputs,
+                Group::Lock,
+                Group::Clipboard,
+            ]),
             false,
         ),
         (Trust::default(), false),
