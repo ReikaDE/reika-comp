@@ -33,6 +33,7 @@ pub struct Settings {
     pub desktops: Desktops,
     pub windows: Windows,
     pub switcher: Switcher,
+    pub night_light: crate::night_light::Settings,
     pub mouse: Pointer,
     pub touchpad: Touchpad,
     pub gestures: Gestures,
@@ -280,6 +281,8 @@ pub enum Action {
     Snap(Option<crate::shell::Snap>),
     /// Opens or closes the shell's menu of snap layouts.
     SnapMenu,
+    /// Night light on or off, until the schedule has come to the same.
+    NightLight,
     /// Back from a tile or from maximized.
     Restore,
     Minimize,
@@ -335,6 +338,7 @@ impl std::str::FromStr for Action {
             "snap" if arg == "maximize" => return Ok(Action::Snap(None)),
             "snap" => return arg.parse().map(|s| Action::Snap(Some(s))),
             "snap-menu" => Action::SnapMenu,
+            "night-light" => Action::NightLight,
             "minimize" => Action::Minimize,
             "fullscreen" => Action::Fullscreen,
             "lock" => Action::Lock,
@@ -561,6 +565,9 @@ impl Reika {
             for window in tiled {
                 self.refit(&window);
             }
+        }
+        if old.night_light != new.night_light {
+            self.night_light_changed(&old.night_light);
         }
         if old.outputs != new.outputs {
             self.reconfigure_outputs();
@@ -819,6 +826,7 @@ mod tests {
                 "gestures",
                 "keyboard",
                 "mouse",
+                "night-light",
                 "outputs",
                 "privileged",
                 "rules",
@@ -834,6 +842,10 @@ mod tests {
         assert_eq!(sub("appearance"), ["han", "theme"]);
         assert_eq!(sub("cursor"), ["size", "theme"]);
         assert_eq!(sub("desktops"), ["count", "names"]);
+        assert_eq!(
+            sub("night-light"),
+            ["enabled", "from", "schedule", "temperature", "to"]
+        );
         assert_eq!(
             sub("keyboard"),
             [

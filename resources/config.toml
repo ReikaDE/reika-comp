@@ -116,6 +116,18 @@ tearing = true
 # Whether the window switcher (Alt+Tab) goes through minimized windows, too.
 minimized = true
 
+[night-light]
+# Warmer colors in the evening. Captures keep their true colors.
+enabled = false
+# How warm, in kelvins: 2500 (very warm) to 6000 (hardly any difference). A
+# new value shows for a few seconds, also in the daytime.
+temperature = 4000
+# When: "sun", from sunset to sunrise in the time zone's main city; "times",
+# from the first time below to the second; or "always".
+schedule = "sun"
+from = "20:00"
+to = "07:00"
+
 [mouse]
 # Mice and trackpoints. Pointer speed from -1 (slowest) to 1 (fastest).
 speed = 0.0
@@ -234,6 +246,9 @@ locker = "if [ -x /usr/lib/reika-shell/reika-lock ]; then exec /usr/lib/reika-sh
 #   snap-menu                     Open or close the shell's menu of snap
 #                                 layouts for the focused window. Resting the
 #                                 pointer on a maximize button opens it, too
+#   night-light                   Night light on or off, whatever its
+#                                 schedule says, until that has come to the
+#                                 same
 #   restore                       Back from snapped or maximized
 #   desktop N                     Show desktop N (1 to 6)
 #   desktop-next, desktop-previous

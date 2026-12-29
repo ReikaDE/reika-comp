@@ -237,6 +237,7 @@ impl Reika {
                 }
             }
             Action::SnapMenu => self.toggle_snap_menu(),
+            Action::NightLight => self.toggle_night_light(),
             Action::Restore => {
                 if let Some(window) = self.focused_window() {
                     self.restore_window(&window);

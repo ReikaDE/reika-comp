@@ -44,6 +44,14 @@ impl Backend {
         }
     }
 
+    /// Sets the outputs' color curve, where it is not set yet. Only real
+    /// monitors have one.
+    pub fn show_curve(&mut self, curve: crate::night_light::Curve) {
+        if let Backend::Kms(b) = self {
+            b.show_curve(curve);
+        }
+    }
+
     /// Gives the hardware back before the compositor exits.
     pub fn shutdown(&mut self, handle: &smithay::reexports::calloop::LoopHandle<'static, crate::Reika>) {
         if let Backend::Kms(b) = self {

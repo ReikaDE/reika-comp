@@ -87,6 +87,7 @@ use smithay_drm_extras::drm_scanner::{DrmScanEvent, DrmScanner};
 
 use super::{Backend, edid::Identity, modes::ModeInfo, pacing::Pace};
 use crate::{
+    night_light::Curve,
     outputs::{Monitor, Vrr},
     presentation::{self, Feedback},
     render::{self, OutputRenderElement},
@@ -147,6 +148,10 @@ struct Surface {
     vrr_capable: bool,
     /// The bit depth the settings asked for last (0: not set yet).
     bit_depth_wanted: u8,
+    /// A frame has been shown since it was turned on or shown again.
+    drawn: bool,
+    /// The color curve its CRTC has, if it is known.
+    curve: Option<Curve>,
 }
 
 impl Surface {
@@ -225,7 +230,8 @@ fn is_master(fd: &DrmDeviceFd) -> bool {
 }
 
 /// What a CRTC does to colors before they go to the monitor. Reika converts
-/// them itself, so these do nothing (0: no blob).
+/// them itself, so these do nothing (0: no blob), except for night light's
+/// `GAMMA_LUT` ([`KmsBackend::show_curve`]).
 const PIPE_COLORS: [&str; 3] = ["DEGAMMA_LUT", "CTM", "GAMMA_LUT"];
 
 /// Adds what clears the color curves of every CRTC to a request: any of them
@@ -255,6 +261,60 @@ fn add_cleared_colors(
         }
     }
     any
+}
+
+/// Sets a CRTC's color curve; the neutral one is none. False if it has no
+/// such property.
+fn set_curve(fd: &DrmDeviceFd, crtc: crtc::Handle, curve: Curve) -> std::io::Result<bool> {
+    use smithay::reexports::drm::control::{AtomicCommitFlags, Device as _, atomic::AtomicModeReq};
+    let Some((prop, current)) = property(fd, crtc, "GAMMA_LUT") else {
+        return Ok(false);
+    };
+    let blob = if curve == Curve::NEUTRAL {
+        if current == 0 {
+            return Ok(true);
+        }
+        0
+    } else {
+        let entries = property(fd, crtc, "GAMMA_LUT_SIZE").map_or(0, |(_, size)| size as usize);
+        if entries < 2 {
+            return Ok(false);
+        }
+        create_blob(fd, &curve.table(entries))?
+    };
+    let mut req = AtomicModeReq::new();
+    req.add_property(crtc, prop, property::Value::Blob(blob));
+    let result = fd.atomic_commit(AtomicCommitFlags::empty(), req);
+    if blob != 0 {
+        // The CRTC keeps its own reference.
+        let _ = fd.destroy_property_blob(blob);
+    }
+    result.map(|()| true)
+}
+
+/// A property blob with a color table. The `drm` crate only makes them from
+/// types whose size is known.
+fn create_blob(fd: &DrmDeviceFd, table: &[[u16; 4]]) -> std::io::Result<u64> {
+    use std::os::fd::{AsFd, AsRawFd};
+    // `struct drm_mode_create_blob`.
+    #[repr(C)]
+    struct CreateBlob {
+        data: u64,
+        length: u32,
+        blob_id: u32,
+    }
+    // `DRM_IOCTL_MODE_CREATEPROPBLOB`: `_IOWR('d', 0xBD, ...)`.
+    const CREATE_BLOB: libc::Ioctl = 0xC010_64BD_u32 as libc::Ioctl;
+    let mut request = CreateBlob {
+        data: table.as_ptr() as u64,
+        length: std::mem::size_of_val(table) as u32,
+        blob_id: 0,
+    };
+    // Safety: the kernel copies `length` bytes from `data`, and fills in the ID.
+    match unsafe { libc::ioctl(fd.as_fd().as_raw_fd(), CREATE_BLOB, &raw mut request) } {
+        0 => Ok(request.blob_id.into()),
+        _ => Err(std::io::Error::last_os_error()),
+    }
 }
 
 /// Clears the color curves that another program left.
@@ -316,6 +376,31 @@ impl KmsBackend {
         }
     }
 
+    /// Gives every output that is on this color curve, if it has another.
+    /// Waits for the output's next refresh, so it is not for every frame.
+    pub fn show_curve(&mut self, curve: Curve) {
+        let (true, Some(fd), Some(device)) = (self.active, &self.drm_fd, &mut self.device) else {
+            return;
+        };
+        for (&crtc, surface) in &mut device.surfaces {
+            // Its first frame turns it on, before anything else is set.
+            let shows = surface.drawn && !surface.off && !surface.held;
+            if !shows || surface.curve == Some(curve) {
+                continue;
+            }
+            // Set in any case: what failed once is not tried in each round.
+            surface.curve = Some(curve);
+            match set_curve(fd, crtc, curve) {
+                Ok(true) => tracing::debug!(output = surface.output.name(), ?curve, "color curve"),
+                Ok(false) if curve == Curve::NEUTRAL => {}
+                Ok(false) => {
+                    tracing::warn!(output = surface.output.name(), "the GPU has no color curve here")
+                }
+                Err(e) => tracing::warn!(output = surface.output.name(), "color curve: {e}"),
+            }
+        }
+    }
+
     /// Marks every output for a new frame and starts the ones that are idle.
     pub fn schedule_redraw(&mut self, handle: &smithay::reexports::calloop::LoopHandle<'static, Reika>) {
         let Some(device) = &mut self.device else { return };
@@ -358,7 +443,7 @@ impl KmsBackend {
             tracing::error!(output = output.name(), "turning the output off: {e}");
             return false;
         }
-        surface.pending = false;
+        (surface.pending, surface.drawn) = (false, false);
         surface.dirty = true;
         true
     }
@@ -407,7 +492,7 @@ impl KmsBackend {
                 }
                 tracing::info!(output, "the monitor dropped out after waking; its output is held");
                 (surface.held, surface.waking) = (true, false);
-                surface.pending = false;
+                (surface.pending, surface.drawn) = (false, false);
             } else if there && surface.held {
                 tracing::info!(output, "the monitor is back");
                 (surface.held, surface.waking) = (false, true);
@@ -571,7 +656,7 @@ pub fn init(
             if let Some(device) = &mut b.device {
                 device.manager.pause();
                 for surface in device.surfaces.values_mut() {
-                    surface.pending = false;
+                    (surface.pending, surface.drawn) = (false, false);
                 }
             }
         }
@@ -590,6 +675,9 @@ pub fn init(
             }
             if let Some(fd) = &b.drm_fd {
                 clear_colors(fd);
+            }
+            for surface in b.device.iter_mut().flat_map(|d| d.surfaces.values_mut()) {
+                surface.curve = None;
             }
             b.schedule_redraw(&handle);
             // Someone switched back. The other terminal turned every output
@@ -1081,6 +1169,8 @@ fn ensure_surface(
             vrr_on: false,
             vrr_capable,
             bit_depth_wanted: 0,
+            drawn: false,
+            curve: None,
         },
     );
     Some((output, true))
@@ -1274,6 +1364,7 @@ fn vblank(state: &mut Reika, crtc: crtc::Handle, metadata: Option<&DrmEventMetad
             if std::mem::take(&mut surface.waking) {
                 tracing::info!(output = surface.output.name(), "first frame shown after waking");
             }
+            surface.drawn = true;
             shown = Some((surface.output.clone(), drawn));
         }
         Ok(None) => {}

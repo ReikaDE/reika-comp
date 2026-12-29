@@ -252,3 +252,42 @@ fn switching_within_the_app_skips_other_apps() {
     assert_eq!(f.state.focused_window(), Some(f.window(&one)));
     assert_eq!(f.state.focus_order[0], f.window(&one));
 }
+
+/// Night light by its settings and by hand; how it follows the sun and the
+/// clock is tested beside it.
+#[test]
+fn night_light_by_settings_and_by_hand() {
+    use reika_comp::night_light::{Curve, Schedule};
+    let mut f = Fixture::new(&["800x600"]);
+    let shows = |f: &mut Fixture, curve: Curve| {
+        f.pump_until(Duration::from_secs(8), |s| s.night_light.curve() == curve)
+    };
+    assert_eq!(f.state.night_light.curve(), Curve::NEUTRAL, "off by default");
+
+    let mut settings = f.state.settings.clone();
+    settings.night_light.enabled = true;
+    settings.night_light.schedule = Schedule::Always;
+    f.state.apply_settings(settings.clone());
+    assert_ne!(f.state.night_light.curve(), Curve::of(4000.0), "it fades");
+    assert!(shows(&mut f, Curve::of(4000.0)));
+    settings.night_light.temperature = 3000;
+    f.state.apply_settings(settings.clone());
+    assert!(shows(&mut f, Curve::of(3000.0)));
+
+    // Off by hand, and on again.
+    f.state.toggle_night_light();
+    assert!(shows(&mut f, Curve::NEUTRAL));
+    f.state.toggle_night_light();
+    assert!(shows(&mut f, Curve::of(3000.0)));
+
+    settings.night_light.enabled = false;
+    f.state.apply_settings(settings.clone());
+    assert!(shows(&mut f, Curve::NEUTRAL));
+    // By hand it also comes on without the schedule.
+    f.state.toggle_night_light();
+    assert!(shows(&mut f, Curve::of(3000.0)));
+    // A new temperature leaves that as it is.
+    settings.night_light.temperature = 4000;
+    f.state.apply_settings(settings);
+    assert!(shows(&mut f, Curve::of(4000.0)));
+}

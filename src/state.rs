@@ -105,6 +105,7 @@ pub struct Reika {
     /// layouts that this opens.
     pub snap_rest: Option<crate::shell::Rest>,
     pub snap_menu: Option<crate::shell::SnapMenu>,
+    pub night_light: crate::night_light::NightLight,
     /// Last press on a title bar, for double clicks.
     pub last_title_press: Option<(
         ReikaWindow,
@@ -365,6 +366,7 @@ impl Reika {
             frame_pressed: None,
             snap_rest: None,
             snap_menu: None,
+            night_light: Default::default(),
             last_title_press: None,
             seat,
             cursor_status: CursorImageStatus::default_named(),
@@ -428,6 +430,7 @@ impl Reika {
         let desktops = state.settings.desktops.clone();
         state.set_desktops(desktops.count, &desktops.names);
         state.watch_settings();
+        state.update_night_light();
         state
     }
 
@@ -489,6 +492,7 @@ impl Reika {
         }
         self.refresh_captures();
         self.refresh_presentation();
+        self.refresh_night_light();
         if self.needs_redraw && self.backend.schedule_redraw(&self.loop_handle) {
             self.needs_redraw = false;
         }

@@ -17,6 +17,7 @@ pub mod limits;
 pub mod listener;
 pub mod lock;
 pub mod logging;
+pub mod night_light;
 pub mod outputs;
 pub mod pointer;
 pub mod power;

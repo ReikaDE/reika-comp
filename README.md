@@ -57,6 +57,8 @@ Phase 1, milestones 1 (nested window manager), 2 (clients), and 3
 - window rules by app ID and title (desktop, position, size, maximized,
   fullscreen, snapped), applied when a window first shows
 - moves, snaps, and desktop switches animate (140 and 160 ms)
+- night light: warmer colors from sunset to sunrise, at set times, or always,
+  in the GPU's color curve, so captures keep their true colors
 
 ## Building
 
