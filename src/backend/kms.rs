@@ -12,7 +12,8 @@
 //!   logged and not driven yet.
 //! - **Frames:** an output renders when something changed and its previous
 //!   frame has been shown, 60 % into the next refresh, so clients get the
-//!   first part of the frame to draw.
+//!   first part of the frame to draw. Without a change, they still hear at
+//!   most once per refresh that they may draw.
 //! - **Outputs** come and go with udev events; every device change checks
 //!   the connected outputs again, so a mode list that arrives late (after a
 //!   replug, previous attempt) still gets the right mode.
@@ -40,7 +41,11 @@
 //! - `REIKA_DRM_NO_CURSOR_PLANE=1` draws the cursor into the frame instead
 //!   of on the hardware cursor plane (diagnosis).
 
-use std::{collections::HashMap, path::Path, time::Duration};
+use std::{
+    collections::HashMap,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use smithay::{
     backend::{
@@ -80,7 +85,7 @@ use smithay::{
 };
 use smithay_drm_extras::drm_scanner::{DrmScanEvent, DrmScanner};
 
-use super::{Backend, edid::Identity, modes::ModeInfo};
+use super::{Backend, edid::Identity, modes::ModeInfo, pacing::Pace};
 use crate::{
     outputs::{Monitor, Vrr},
     presentation::{self, Feedback},
@@ -125,19 +130,31 @@ struct Surface {
     waking: bool,
     /// A render is already scheduled.
     timer: Option<RegistrationToken>,
+    /// Frame callbacks: when they were sent last, and the ones that wait
+    /// because the last frame had no change.
+    pace: Pace,
+    callbacks: Option<RegistrationToken>,
     /// The last frame was allowed to tear: the next renders as soon as
     /// this one is shown, not 60 % into the refresh.
     tearing: bool,
     /// Frames shown since `counted_since`, logged every 5 s while tearing
     /// (above the refresh rate means flips did not wait for the vertical blank).
     frames: u32,
-    counted_since: std::time::Instant,
+    counted_since: Instant,
     /// VRR policy, whether VRR is on now, and whether the monitor can do it.
     vrr: Vrr,
     vrr_on: bool,
     vrr_capable: bool,
     /// The bit depth the settings asked for last (0: not set yet).
     bit_depth_wanted: u8,
+}
+
+impl Surface {
+    /// How long one refresh takes.
+    fn frame_time(&self) -> Duration {
+        let refresh = WlMode::from(self.mode).refresh.max(1000);
+        Duration::from_secs_f64(1000.0 / f64::from(refresh))
+    }
 }
 
 struct Device {
@@ -176,7 +193,7 @@ impl KmsBackend {
         let Some(device) = self.device.take() else { return };
         let connectors: Vec<connector::Handle> = device.surfaces.values().map(|s| s.connector).collect();
         for surface in device.surfaces.values() {
-            if let Some(timer) = surface.timer {
+            for timer in [surface.timer, surface.callbacks].into_iter().flatten() {
                 handle.remove(timer);
             }
         }
@@ -1047,9 +1064,11 @@ fn ensure_surface(
             held: false,
             waking: false,
             timer: None,
+            pace: Pace::default(),
+            callbacks: None,
             tearing: false,
             frames: 0,
-            counted_since: std::time::Instant::now(),
+            counted_since: Instant::now(),
             vrr: Vrr::Off,
             vrr_on: false,
             vrr_capable,
@@ -1157,7 +1176,7 @@ fn remove_surface(state: &mut Reika, crtc: crtc::Handle) {
     let Some(surface) = device.surfaces.remove(&crtc) else {
         return;
     };
-    if let Some(timer) = surface.timer {
+    for timer in [surface.timer, surface.callbacks].into_iter().flatten() {
         handle.remove(timer);
     }
     tracing::info!(output = surface.output.name(), "output removed");
@@ -1256,12 +1275,10 @@ fn vblank(state: &mut Reika, crtc: crtc::Handle, metadata: Option<&DrmEventMetad
     if surface.dirty && !surface.off && !surface.held && surface.timer.is_none() {
         // Render 60 % into the next refresh: clients draw in the first part.
         // A tearing output renders at once: that is the point of tearing.
-        let refresh = WlMode::from(surface.mode).refresh.max(1000);
-        let frame = Duration::from_secs_f64(1000.0 / f64::from(refresh));
         let delay = if surface.tearing {
             Duration::ZERO
         } else {
-            frame.mul_f64(0.6)
+            surface.frame_time().mul_f64(0.6)
         };
         surface.timer = schedule(&handle, crtc, delay);
     }
@@ -1287,6 +1304,22 @@ fn send_feedback(output: &Output, drawn: Drawn, metadata: Option<&DrmEventMetada
     };
     let sequence = metadata.map_or(0, |m| u64::from(m.sequence));
     drawn.feedback.shown(output, time, sequence, flags);
+}
+
+/// Sends the frame callbacks that waited after a frame without a change.
+fn send_waiting(state: &mut Reika, crtc: crtc::Handle) {
+    let Some(b) = kms(state) else { return };
+    let Some(surface) = b.device.as_mut().and_then(|d| d.surfaces.get_mut(&crtc)) else {
+        return;
+    };
+    surface.callbacks = None;
+    // An output that is off has its own, slow ones.
+    if surface.off || surface.held {
+        return;
+    }
+    surface.pace.sent(Instant::now());
+    let output = surface.output.clone();
+    render::send_frames(state, &output);
 }
 
 fn render_surface(state: &mut Reika, crtc: crtc::Handle) {
@@ -1331,7 +1364,7 @@ fn render_one(state: &mut Reika, b: &mut KmsBackend, crtc: crtc::Handle) {
         tracing::info!(output = surface.output.name(), tearing, "tearing");
         surface.tearing = tearing;
         surface.frames = 0;
-        surface.counted_since = std::time::Instant::now();
+        surface.counted_since = Instant::now();
     }
     let mut flags = b.frame_flags;
     if tearing {
@@ -1377,7 +1410,7 @@ fn render_one(state: &mut Reika, b: &mut KmsBackend, crtc: crtc::Handle) {
                         "tearing frame rate"
                     );
                     surface.frames = 0;
-                    surface.counted_since = std::time::Instant::now();
+                    surface.counted_since = Instant::now();
                 }
             }
         }
@@ -1393,7 +1426,29 @@ fn render_one(state: &mut Reika, b: &mut KmsBackend, crtc: crtc::Handle) {
             surface.dirty = true;
         }
     }
-    render::send_frames(state, &surface.output);
+    // Without a change there is no vertical blank to wait for, so the
+    // callbacks wait for the time of the next one. A real frame does not
+    // wait with them.
+    let now = Instant::now();
+    let wait = match surface.pending {
+        true => Duration::ZERO,
+        false => surface.pace.wait(now, surface.frame_time()),
+    };
+    if wait.is_zero() {
+        if let Some(timer) = surface.callbacks.take() {
+            state.loop_handle.remove(timer);
+        }
+        surface.pace.sent(now);
+        render::send_frames(state, &surface.output);
+    } else if surface.callbacks.is_none() {
+        surface.callbacks = state
+            .loop_handle
+            .insert_source(Timer::from_duration(wait), move |_, _, state| {
+                send_waiting(state, crtc);
+                TimeoutAction::Drop
+            })
+            .ok();
+    }
     if state.screenshot.take().is_some() {
         tracing::warn!("screenshots are not available on the console yet");
     }

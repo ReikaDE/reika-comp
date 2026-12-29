@@ -9,6 +9,7 @@ mod edid;
 pub mod headless;
 pub mod kms;
 pub mod modes;
+mod pacing;
 pub mod winit;
 
 use smithay::backend::{allocator::dmabuf::Dmabuf, renderer::gles::GlesRenderer};
