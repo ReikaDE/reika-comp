@@ -291,3 +291,25 @@ fn night_light_by_settings_and_by_hand() {
     f.state.apply_settings(settings);
     assert!(shows(&mut f, Curve::of(4000.0)));
 }
+
+/// Switched on in the daytime, night light shows for a few seconds.
+#[test]
+fn night_light_shows_when_switched_on() {
+    use reika_comp::night_light::{Curve, Schedule, clock};
+    let mut f = Fixture::new(&["800x600"]);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    // An hour that is ten hours from now.
+    let hour = clock::local_seconds(now) as u32 / 3600 + 10;
+    let time = |hour: u32| format!("{}:00", hour % 24).try_into().unwrap();
+    let mut settings = f.state.settings.clone();
+    settings.night_light.enabled = true;
+    settings.night_light.schedule = Schedule::Times;
+    (settings.night_light.from, settings.night_light.to) = (time(hour), time(hour + 1));
+    f.state.apply_settings(settings);
+    for curve in [Curve::of(4000.0), Curve::NEUTRAL] {
+        assert!(f.pump_until(Duration::from_secs(8), |s| s.night_light.curve() == curve));
+    }
+}

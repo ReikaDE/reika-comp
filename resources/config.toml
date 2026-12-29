@@ -117,7 +117,8 @@ tearing = true
 minimized = true
 
 [night-light]
-# Warmer colors in the evening. Captures keep their true colors.
+# Warmer colors in the evening. Captures keep their true colors. Switched on,
+# it shows for a few seconds, also in the daytime.
 enabled = false
 # How warm, in kelvins: 2500 (very warm) to 6000 (hardly any difference). A
 # new value shows for a few seconds, also in the daytime.

@@ -318,20 +318,15 @@ impl Reika {
         self.update_night_light();
     }
 
-    /// Changed settings: a new temperature shows at once, also in the
-    /// daytime.
+    /// Changed settings: switched on, or with a new temperature, it shows at
+    /// once, also in the daytime.
     pub fn night_light_changed(&mut self, old: &Settings) {
         let new = &self.settings.night_light;
-        let same_but_warmth = Settings {
-            temperature: new.temperature,
-            ..old.clone()
-        } == *new;
-        if !same_but_warmth {
+        let shows = new.enabled && (!old.enabled || old.temperature != new.temperature);
+        if (old.enabled, old.schedule, old.from, old.to) != (new.enabled, new.schedule, new.from, new.to) {
             self.night_light.by_hand = None;
-            self.night_light.preview = None;
-        } else if new.enabled {
-            self.night_light.preview = Some(Instant::now() + PREVIEW);
         }
+        self.night_light.preview = shows.then(|| Instant::now() + PREVIEW);
         self.update_night_light();
     }
 
