@@ -61,7 +61,7 @@ use smithay::{
             exporter::gbm::GbmFramebufferExporter,
             output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements},
         },
-        egl::{EGLContext, EGLDevice, EGLDisplay},
+        egl::{EGLContext, EGLDevice, EGLDisplay, context::ContextPriority},
         input::InputEvent,
         libinput::{LibinputInputBackend, LibinputSessionInterface},
         renderer::{ImportDma, ImportMemWl, gles::GlesRenderer},
@@ -658,7 +658,15 @@ fn device_added(state: &mut Reika, node: DrmNode, path: &Path) {
         let render_node = EGLDevice::device_for_display(&display)
             .ok()
             .and_then(|d| d.try_get_render_node().ok().flatten());
-        let context = EGLContext::new(&display)?;
+        // Before the programs' own drawing, or a slow game delays every frame.
+        let (context, allowed) =
+            crate::priority::with(|| EGLContext::new_with_priority(&display, ContextPriority::High));
+        // Without the permission, the driver may still report a high priority.
+        tracing::info!(allowed, "asked to draw before other programs");
+        let context = context.or_else(|e| {
+            tracing::warn!("no drawing with high priority: {e}");
+            EGLContext::new(&display)
+        })?;
         let renderer = unsafe { GlesRenderer::new(context)? };
         let allocator = GbmAllocator::new(gbm.clone(), GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT);
         let exporter = GbmFramebufferExporter::new(gbm.clone(), render_node.into());

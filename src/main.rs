@@ -6,7 +6,7 @@ use std::time::Duration;
 use reika_comp::{
     Options, Reika,
     backend::{self, headless::OutputSpec},
-    limits, logging, session, signals,
+    limits, logging, priority, session, signals,
 };
 use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
 
@@ -160,6 +160,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         other => return Err(format!("unknown backend {other:?}").into()),
     }
+    // The GPU is set up, and no program is started yet.
+    priority::give_up();
 
     let socket = state.socket_name.clone().unwrap_or_default();
     tracing::info!(socket = ?socket, backend, theme = state.theme.id, "ready");

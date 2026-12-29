@@ -17,7 +17,7 @@ arch=(x86_64)
 url="https://github.com/ReikaDE/reika-comp"
 license=(GPL-3.0-or-later)
 depends=(reika-theme glibc libgcc libdisplay-info libinput libxkbcommon mesa seatd systemd-libs)
-makedepends=(cargo git)
+makedepends=(cargo git libcap)
 # The tests start a real Xwayland, and X11 windows' titles need a font.
 checkdepends=(xorg-xwayland ttf-dejavu)
 optdepends=('xorg-xwayland: X11 programs'
@@ -64,5 +64,7 @@ check() {
 package() {
   cd "${pkgname}"
   install -Dm755 target/release/reika-comp "${pkgdir}/usr/bin/reika-comp"
+  # To draw before a slow game does (src/priority.rs).
+  setcap cap_sys_nice=p "${pkgdir}/usr/bin/reika-comp"
   install -Dm644 -t "${pkgdir}/usr/share/licenses/${pkgname}" LICENSES/GPL-3.0-or-later.txt
 }

@@ -12,6 +12,12 @@ for file in usr/bin/reika-comp usr/share/licenses/reika-comp/GPL-3.0-or-later.tx
     [ -e "$root/$file" ] || { echo "missing: /$file" >&2; exit 1; }
 done
 
+# Unpacked elsewhere, by a user, it is lost.
+if [ -z "$root" ] && ! getcap /usr/bin/reika-comp | grep -q 'cap_sys_nice=p$'; then
+    echo "reika-comp has no permission to draw first" >&2
+    exit 1
+fi
+
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 mkdir -m 700 "$dir/run"
